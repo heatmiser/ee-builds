@@ -289,7 +289,8 @@ class WorkflowPublicationTests(unittest.TestCase):
     def test_pr_image_build_is_enabled_while_publication_remains_held(self):
         text = (ROOT.parent / '.github/workflows/pr-image-build.yml').read_text()
         job = re.search(r'^  build-image:\n(.*?)(?=^  [a-z-]+:)', text, re.M | re.S)[1]
-        self.assertIn("    if: ${{ needs.prepare-matrix.outputs.length != '0' }}\n", job)
+        self.assertIn("    if: ${{ needs.prepare-matrix.outputs.length != '0' && "
+                      "!(github.event_name == 'workflow_dispatch' && inputs.registry_canary) }}\n", job)
         publish = re.search(r'      - name: Publish inspected image after hosted qualification\n(.*)', job, re.S)[1]
         self.assertIn('        if: ${{ false }}\n', publish)
         self.assertIn('  post-comment:\n    needs: build-image\n', text)
