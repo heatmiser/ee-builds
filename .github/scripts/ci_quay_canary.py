@@ -50,7 +50,7 @@ def validate(receipt):
                and record["commit"] == data["commit"] and record["run_id"] == data["run_id"]
                and record["pr"] == "" and "published_tags" not in record,
                "Canary build receipt differs from selected run")
-    head = ee.checked_operation("canary source verification", ["git", "rev-parse", "HEAD"], ee.execute, cwd=ee.ROOT)
+    head = ee.checked_operation("source revision", ["git", "rev-parse", "HEAD"], ee.execute, cwd=ee.ROOT)
     ci.require(head.strip() == data["commit"], "Canary checkout differs from workflow source")
     return record
 

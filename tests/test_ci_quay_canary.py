@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -68,6 +69,12 @@ class CanaryTests(unittest.TestCase):
         CANARY.ee.write_receipt(receipt, record)
         return record
 
+    def source_revision(self, argv, cwd=None):
+        self.assertEqual(argv, ['git', 'rev-parse', 'HEAD'])
+        self.assertEqual(cwd, CANARY.ee.ROOT)
+        self.calls.append(('source-revision', argv, {'cwd': cwd}))
+        return COMMIT + '\n'
+
     def captured(self, stage, argv, private, **kwargs):
         self.calls.append((stage, argv, kwargs))
         value = ''
@@ -88,7 +95,7 @@ class CanaryTests(unittest.TestCase):
         return path
 
     def execute(self, **kwargs):
-        with patch.object(CANARY.ee, 'checked_operation', return_value=COMMIT), \
+        with patch.object(CANARY.ee, 'execute', side_effect=self.source_revision), \
              patch.object(CANARY.ee, 'publish', side_effect=self.fake_publish), \
              patch('ci_registry_canary.shutil.which', return_value='/usr/bin/podman'), \
              patch.object(CANARY.ci, 'captured', side_effect=self.captured), \
@@ -97,6 +104,9 @@ class CanaryTests(unittest.TestCase):
 
     def test_unique_publication_tag_resolution_and_digest_pull_use_separate_stores(self):
         self.execute()
+        # Keep the real checked_operation allowlist: an unsupported source-check
+        # label must fail before the mocked engine or publication is reached.
+        self.assertEqual([stage for stage, _, _ in self.calls[:2]], ['source-revision', 'publish'])
         tag_pull = next(argv for stage, argv, _ in self.calls if stage == 'resolve-tag')
         digest_pull = next(argv for stage, argv, _ in self.calls if stage == 'pull-digest')
         self.assertEqual(tag_pull[-1], self.destination() + ':' + self.record['tags'][0])
@@ -146,10 +156,26 @@ class CanaryTests(unittest.TestCase):
             publish.assert_not_called()
 
     def test_checkout_mismatch_blocks_publication(self):
-        with patch.object(CANARY.ee, 'checked_operation', return_value='f'*40), \
+        with patch.object(CANARY.ee, 'execute', return_value='f'*40) as execute, \
              patch.object(CANARY.ee, 'publish') as publish, self.assertRaisesRegex(Exception, 'checkout'):
             CANARY.run(self.receipt, self.output)
+        execute.assert_called_once_with(['git', 'rev-parse', 'HEAD'], cwd=CANARY.ee.ROOT)
         publish.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_source_command_failure_blocks_publication_through_real_operation_validator(self):
+        errors = (OSError(TOKEN), subprocess.CalledProcessError(17, ['git'], output=TOKEN, stderr=PASSWORD))
+        for error in errors:
+            with self.subTest(error_type=type(error).__name__), \
+                 patch.object(CANARY.ee, 'execute', side_effect=error) as execute, \
+                 patch.object(CANARY.ee, 'publish') as publish, \
+                 self.assertRaisesRegex(CANARY.ee.PublicError, 'source revision:') as caught:
+                CANARY.run(self.receipt, self.output)
+            execute.assert_called_once_with(['git', 'rev-parse', 'HEAD'], cwd=CANARY.ee.ROOT)
+            publish.assert_not_called()
+            self.assertFalse(self.output.exists())
+            self.assertNotIn(TOKEN, str(caught.exception))
+            self.assertNotIn(PASSWORD, str(caught.exception))
 
     def test_wrong_publication_tag_or_digest_blocks_transport(self):
         for field, value in (('published_tags', [self.destination() + ':22']),
