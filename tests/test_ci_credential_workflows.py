@@ -350,7 +350,11 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
                 choices = data["on"]["workflow_dispatch"]["inputs"]["image_name"]["options"]
                 self.assertEqual(set(choices), projects | {"all"})
                 worker = data["jobs"]["build-image"]
-                self.assertEqual(worker["if"], "${{ needs.prepare-matrix.outputs.length != '0' }}")
+                expected = "${{ needs.prepare-matrix.outputs.length != '0' }}"
+                if name == "pr-image-build.yml":
+                    expected = ("${{ needs.prepare-matrix.outputs.length != '0' && "
+                                "!(github.event_name == 'workflow_dispatch' && inputs.registry_canary) }}")
+                self.assertEqual(worker["if"], expected)
                 builds = [step for step in worker["steps"]
                           if re.search(r"ci_publication\.py\s+build\b", step.get("run", ""))]
                 self.assertEqual(len(builds), 1)

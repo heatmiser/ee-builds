@@ -615,6 +615,33 @@ class ImageSelectionTests(unittest.TestCase):
                                 for j in workflow["jobs"].values() for s in j["steps"]
                                 if s.get("uses", "").startswith("actions/checkout@")))
 
+    def test_canary_is_manual_codex_only_with_separate_write_job(self):
+        workflow = yaml.load((ROOT / ".github/workflows/pr-image-build.yml").read_text(), Loader=yaml.BaseLoader)
+        option = workflow["on"]["workflow_dispatch"]["inputs"]["registry_canary"]
+        self.assertEqual((option["type"], option["default"]), ("boolean", "false"))
+        jobs = workflow["jobs"]
+        self.assertIn("inputs.registry_canary", jobs["build-image"]["if"])
+        canary = jobs["registry-canary"]
+        self.assertEqual(canary["permissions"], {"contents": "read", "packages": "write"})
+        self.assertEqual(canary["environment"], "test")
+        for condition in ("github.event_name == 'workflow_dispatch'", "inputs.registry_canary",
+                          "inputs.image_name == 'codex-ai-helpers'", "github.repository == 'heatmiser/ee-builds'"):
+            self.assertIn(condition, canary["if"])
+        self.assertEqual([name for name, job in jobs.items()
+                          if job.get("permissions", {}).get("packages") == "write"], ["registry-canary"])
+        execute = next(s for s in canary["steps"] if "run" in s)
+        self.assertIn("ci_registry_canary.py", execute["run"])
+        self.assertEqual(execute["env"]["REGISTRY_PASSWORD"], "${{ github.token }}")
+        upload = next(s for s in canary["steps"] if s.get("uses", "").startswith("actions/upload-artifact@"))
+        self.assertEqual(upload["if"], "success() && steps.canary_secret_files.outcome == 'success'")
+        guard = canary["steps"][canary["steps"].index(upload) - 1]
+        self.assertEqual(guard["id"], "canary_secret_files")
+        self.assertIn("ci_secrets.py files", guard["run"])
+        self.assertEqual(guard["env"], execute["env"])
+        self.assertEqual({p.rsplit("/", 1)[1] for p in upload["with"]["path"].splitlines()},
+                         {"SUMMARY.json", "SHA256SUMS"})
+        self.assertNotIn("*", upload["with"]["path"])
+
 
 if __name__ == "__main__":
     unittest.main()

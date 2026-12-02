@@ -14,11 +14,18 @@ on:
       - '**/README.md'
       - 'k8s-launch-kit/**'
       - '.github/scripts/ci_publication.py'
+      - '.github/scripts/ci_registry_canary.py'
+      - 'tests/test_ci_registry_canary.py'
       - '.github/scripts/ci_report.py'
       - '.github/workflows/pr-image-build.yml'
       - '.github/workflows/push-image-build.yml'
   workflow_dispatch:
     inputs:
+      registry_canary:
+        description: 'Publish and verify one Codex GHCR canary (select codex-ai-helpers)'
+        required: false
+        type: boolean
+        default: false
       image_name:
         description: 'Plain-container project to build, or all five'
         required: true
@@ -53,13 +60,20 @@ jobs:
 
       - name: Validate event and select images
         id: select
+        env:
+          CANARY_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.registry_canary }}
+          SELECTED_IMAGE: ${{ inputs.image_name }}
         run: |
+          if [ "$CANARY_REQUESTED" = true ] && [ "$SELECTED_IMAGE" != codex-ai-helpers ]; then
+            echo 'Registry canary requires codex-ai-helpers selection' >&2
+            exit 1
+          fi
           python3 .github/scripts/ci_publication.py prepare \
             --channel devel --output "$RUNNER_TEMP/plain-image-selection"
 
   build-image:
     needs: prepare-matrix
-    if: ${{ needs.prepare-matrix.outputs.length != '0' }}
+    if: ${{ needs.prepare-matrix.outputs.length != '0' && !(github.event_name == 'workflow_dispatch' && inputs.registry_canary) }}
     runs-on: ubuntu-latest
     environment: test
     strategy:
@@ -124,6 +138,56 @@ jobs:
       - name: Remove job registry authentication
         if: always()
         run: python3 .github/scripts/ci_secrets.py cleanup-auth
+
+  registry-canary:
+    needs: prepare-matrix
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.registry_canary
+      && inputs.image_name == 'codex-ai-helpers'
+      && github.repository == 'heatmiser/ee-builds'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: test
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout canary source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.prepare-matrix.outputs.commit }}
+          persist-credentials: false
+
+      - name: Build, publish and verify Codex canary
+        env:
+          CI_SECRET_GITHUB_TOKEN: ${{ github.token }}
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          python3 .github/scripts/ci_registry_canary.py \
+            --output "$RUNNER_TEMP/codex-registry-canary"
+
+      - name: Check exact canary report files for credential values
+        id: canary_secret_files
+        env:
+          CI_SECRET_GITHUB_TOKEN: ${{ github.token }}
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          python3 .github/scripts/ci_secrets.py files \
+            "${{ runner.temp }}/codex-registry-canary/public/SUMMARY.json" \
+            "${{ runner.temp }}/codex-registry-canary/public/SHA256SUMS"
+
+      - name: Upload bounded canary report
+        if: success() && steps.canary_secret_files.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: codex-registry-canary
+          path: |
+            ${{ runner.temp }}/codex-registry-canary/public/SUMMARY.json
+            ${{ runner.temp }}/codex-registry-canary/public/SHA256SUMS
+          retention-days: 7
+          if-no-files-found: error
 
   post-comment:
     needs: build-image
