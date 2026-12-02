@@ -113,6 +113,7 @@ class ProtectedEEBuildTests(unittest.TestCase):
                 (context / "Containerfile").write_text(GENERATED)
             else:
                 self.assertEqual(argv[:2], ["podman", "build"])
+                self.assertIs(kwargs["build_diagnostics"], True)
                 self.assertNotIn("--build-arg", argv)
                 for item in argv:
                     if item.startswith("id="):
@@ -312,6 +313,7 @@ class ProtectedEEBuildTests(unittest.TestCase):
     def test_cli_reports_only_fixed_metadata_and_never_raw_exception_values(self):
         secret = "synthetic-cli-diagnostic:/+$42"
         cases = (driver.BuildError("podman-build", "authentication-rejected"),
+                 driver.BuildError("podman-build", "command-failed", build_phase="galaxy", exit_status=125),
                  driver.BuildError(secret, secret), OSError(secret),
                  guard.GuardError(secret, category="credential-detected"),
                  driver.BuildError("podman-build", "credential-detected", sources=("AH_TOKEN", secret),
@@ -334,8 +336,65 @@ class ProtectedEEBuildTests(unittest.TestCase):
                 attribution = ("; sources=" + (",".join(metadata["sources"]) or "unattributed")
                                + "; stream=" + metadata["stream"] + "; command-status=" + metadata["command_status"]
                                if guard.error_category(error) == "credential-detected" else "")
+                if expected_stage == "podman-build" and guard.error_category(error) != "credential-detected":
+                    build = guard.build_error_metadata(error)
+                    status = build["exit_status"] if build["exit_status"] is not None else "unknown"
+                    attribution += "; build-phase=" + build["build_phase"] + "; exit-status=" + str(status)
                 self.assertEqual(stderr.getvalue(), "ERROR: protected EE build failed; stage=" + expected_stage
                                  + "; category=" + guard.error_category(error) + attribution + "; no public output prepared\n")
+
+    def test_real_capture_build_failure_reaches_cli_without_raw_output_and_cleans_workspace(self):
+        capture = guard.captured
+        workspaces = []
+
+        def run(argv, **kwargs):
+            if argv[0] == "git":
+                return (COMMIT + "\n").encode()
+            if argv[0] == "ansible-builder":
+                context = Path(argv[argv.index("--context") + 1])
+                context.mkdir()
+                (context / "Containerfile").write_text(GENERATED)
+                workspaces.append(context.parent)
+                return b""
+            self.assertEqual(argv[:2], ["podman", "build"])
+            return capture([sys.executable, "-c",
+                            "import sys; print('[3/4] STEP 1/8: FROM private.example/base AS builder'); "
+                            "print('arbitrary private tool diagnostic'); sys.exit(17)"], **kwargs)
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", ["ee_build.py", "--project", "dcm-base-ee", "--tag", "test", "--commit", COMMIT]), \
+                patch.dict(os.environ, CI_SECRET_AH_TOKEN="synthetic-build-diagnostic-token"), \
+                patch.object(guard, "captured", side_effect=run), patch.object(guard, "inspect_image") as image, \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as caught:
+                driver.main()
+        self.assertEqual(caught.exception.code, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "ERROR: protected EE build failed; stage=podman-build; "
+                         "category=command-failed; build-phase=builder; exit-status=17; no public output prepared\n")
+        self.assertEqual(len(workspaces), 1)
+        self.assertTrue(all(not p.exists() for p in workspaces))
+        image.assert_not_called()
+
+    def test_cli_revalidates_build_fields_and_blocks_fixed_field_credential_collisions(self):
+        secret = "synthetic-build-metadata:/+$42"
+        for token in (secret, "galaxy", "125"):
+            error = driver.BuildError("podman-build", "command-failed", build_phase="galaxy", exit_status=125)
+            if token == secret:
+                error.build_phase, error.exit_status = secret, secret
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with self.subTest(collision=token != secret), \
+                    patch.object(sys, "argv", ["ee_build.py", "--project", "dcm-base-ee", "--tag", "test", "--commit", COMMIT]), \
+                    patch.dict(os.environ, CI_SECRET_AH_TOKEN=token), patch.object(driver, "build", side_effect=error), \
+                    contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit):
+                    driver.main()
+            self.assertEqual(stdout.getvalue(), "")
+            if token == secret:
+                self.assertIn("build-phase=unknown; exit-status=unknown", stderr.getvalue())
+                self.assertNotIn(secret, stderr.getvalue())
+            else:
+                self.assertEqual(stderr.getvalue(), "")
 
     def test_cli_denies_even_fixed_diagnostics_when_they_match_a_supplied_value(self):
         stdout, stderr = io.StringIO(), io.StringIO()

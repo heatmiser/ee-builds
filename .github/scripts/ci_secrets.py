@@ -31,7 +31,7 @@ BASIC_AUTH_PAIRS = (("REGISTRY_USERNAME", "REGISTRY_PASSWORD"), ("QUAY_USERNAME"
 MATCH_SOURCE_NAMES = SECRET_NAMES | {"REGISTRY_PASSWORD", "GH_TOKEN", "OTHER_CI_SECRET"}
 
 # These are diagnostic hints, not proof of an underlying cause. Never expose
-# matching text, command arguments, return-code strings or exception attributes.
+# matching text, command arguments, return-code strings or unchecked exception attributes.
 COMMAND_HINTS = (
     ("storage-exhausted", (b"no space left on device", b"disk quota exceeded")),
     ("authentication-rejected", (b"unauthorized", b"authentication required", b"invalid username/password",
@@ -51,17 +51,62 @@ ERROR_CATEGORIES = frozenset({
     "command-start-failed", "command-unavailable", "output-too-large", "credential-detected",
     *(name for name, _ in COMMAND_HINTS),
 })
+BUILD_PHASES = frozenset({"base", "galaxy", "builder", "final"})
 
 
 class GuardError(ValueError):
     """A fixed diagnostic, never a value, matching text, filename or tool error."""
 
-    def __init__(self, message, *, category="protection-denied", sources=(), stream="unknown", command_status="unknown"):
+    def __init__(self, message, *, category="protection-denied", sources=(), stream="unknown", command_status="unknown",
+                 build_phase="unknown", exit_status=None):
         super().__init__(message)
         self.category = safe_category(category)
         self.sources = safe_sources(sources)
         self.stream = stream if stream in ("stdout", "stderr") else "unknown"
         self.command_status = command_status if command_status in ("success", "failure") else "unknown"
+        self.build_phase = safe_build_phase(build_phase)
+        self.exit_status = safe_exit_status(exit_status)
+
+
+def safe_build_phase(phase):
+    return phase if type(phase) is str and phase in BUILD_PHASES else "unknown"
+
+
+def safe_exit_status(status):
+    # subprocess uses negative signal numbers; zero is not a failing exit.
+    return status if type(status) is int and -127 <= status <= 255 and status != 0 else None
+
+
+def build_error_metadata(error):
+    """Revalidate the two opt-in fields at every public exception boundary."""
+    return {"build_phase": safe_build_phase(getattr(error, "build_phase", None)),
+            "exit_status": safe_exit_status(getattr(error, "exit_status", None))}
+
+
+def podman_build_phase(streams):
+    """Last FROM alias per stream, never command text. Conflicts stay unknown.
+
+    stdout/stderr have no shared ordering. Do not guess when both carry different
+    stages, an unrecognized FROM alias, or an oversized line. These are progress
+    hints only, not proof that an instruction or dependency caused the failure.
+    """
+    phases = set()
+    for stream in streams:
+        stream.seek(0)
+        phase = None
+        oversized = False
+        while line := stream.readline(16385):
+            if oversized or len(line) > 16384:
+                phase = "unknown"
+                oversized = not line.endswith(b"\n")
+                continue
+            if re.fullmatch(rb"(?:\[[0-9]+/[0-9]+\] )?STEP [0-9]+/[0-9]+: FROM [^\r\n]+\r?\n?",
+                            line, re.IGNORECASE):
+                alias = re.search(rb" AS (base|galaxy|builder|final)\s*$", line, re.IGNORECASE)
+                phase = alias[1].decode("ascii").lower() if alias else "unknown"
+        if phase is not None:
+            phases.add(phase)
+    return phases.pop() if len(phases) == 1 else "unknown"
 
 
 def safe_sources(sources):
@@ -218,8 +263,10 @@ def child_env():
     return env
 
 
-def captured(argv, *, cwd=None, input=None, timeout=3600, capture_result=True):
+def captured(argv, *, cwd=None, input=None, timeout=3600, capture_result=True, build_diagnostics=False):
     """Never forward raw command output, including output from failed commands."""
+    if type(build_diagnostics) is not bool:
+        raise GuardError("Invalid diagnostic selection")
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         try:
             result = subprocess.run(argv, cwd=cwd, input=input, env=child_env(),
@@ -241,7 +288,9 @@ def captured(argv, *, cwd=None, input=None, timeout=3600, capture_result=True):
                                  sources=matching_sources(stream), stream=stream_name,
                                  command_status="failure" if result.returncode else "success") from None
         if result.returncode:
-            raise GuardError("Protected command failed", category=command_category((stdout, stderr)))
+            metadata = ({"build_phase": podman_build_phase((stdout, stderr)),
+                         "exit_status": result.returncode} if build_diagnostics else {})
+            raise GuardError("Protected command failed", category=command_category((stdout, stderr)), **metadata)
         if not capture_result:
             return b""
         stdout.seek(0)

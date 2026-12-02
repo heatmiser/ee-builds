@@ -27,10 +27,12 @@ BUILD_STAGES = frozenset({"eligibility", "identity", "workspace", "builder-creat
 class BuildError(guard.GuardError):
     """Only fixed stage/category metadata may cross the CLI output boundary."""
 
-    def __init__(self, stage, category, *, sources=(), stream="unknown", command_status="unknown"):
+    def __init__(self, stage, category, *, sources=(), stream="unknown", command_status="unknown",
+                 build_phase="unknown", exit_status=None):
         self.stage = stage if isinstance(stage, str) and stage in BUILD_STAGES else "unknown"
         super().__init__("Protected EE build failed", category=category, sources=sources,
-                         stream=stream, command_status=command_status)
+                         stream=stream, command_status=command_status,
+                         build_phase=build_phase, exit_status=exit_status)
 
 
 def protect_containerfile(text):
@@ -127,12 +129,14 @@ def build(project, tag, commit):
             guard.captured(["podman", "build", "--secret", f"id=galaxy_config,src={config}",
                             "--secret", f"id=git_config,src={git}",
                             "--secret", f"id=git_credentials,src={credentials}", "--tag", f"{project}:{tag}",
-                            "--tag", f"{project}:{commit}", str(context)], cwd=context, capture_result=False)
+                            "--tag", f"{project}:{commit}", str(context)], cwd=context, capture_result=False,
+                           build_diagnostics=True)
             stage = "image-inspection"
             guard.inspect_image(f"{project}:{tag}")
             stage = "workspace-cleanup"
     except (ValueError, KeyError, TypeError, OSError, configparser.Error) as error:
-        raise BuildError(stage, guard.error_category(error), **guard.error_metadata(error)) from None
+        raise BuildError(stage, guard.error_category(error), **guard.error_metadata(error),
+                         **guard.build_error_metadata(error)) from None
 
 
 def main():
@@ -151,6 +155,10 @@ def main():
             metadata = guard.error_metadata(error)
             sources = ",".join(metadata["sources"]) or "unattributed"
             message += f"; sources={sources}; stream={metadata['stream']}; command-status={metadata['command_status']}"
+        elif stage == "podman-build":
+            metadata = guard.build_error_metadata(error)
+            status = metadata["exit_status"] if metadata["exit_status"] is not None else "unknown"
+            message += f"; build-phase={metadata['build_phase']}; exit-status={status}"
         message += "; no public output prepared\n"
         try:
             guard.inspect_bytes(message)

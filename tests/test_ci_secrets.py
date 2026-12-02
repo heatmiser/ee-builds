@@ -121,10 +121,14 @@ class SecretGuardTests(unittest.TestCase):
             with self.subTest(destination=destination), patch.dict(os.environ, CI_SECRET_AH_TOKEN=CANARY):
                 script = ("import sys; sys." + destination + ".write(" + repr("unauthorized " + CANARY)
                           + "); sys.exit(1)")
-                with patch.object(guard, "command_category") as classify:
+                with patch.object(guard, "command_category") as classify, \
+                        patch.object(guard, "podman_build_phase") as phase:
                     with self.assertRaises(guard.GuardError) as caught:
-                        guard.captured([sys.executable, "-c", script])
+                        guard.captured([sys.executable, "-c", script], build_diagnostics=True)
                     classify.assert_not_called()
+                    phase.assert_not_called()
+                self.assertEqual(guard.build_error_metadata(caught.exception),
+                                 {"build_phase": "unknown", "exit_status": None})
                 self.assertEqual(caught.exception.category, "credential-detected")
                 self.assertEqual(caught.exception.sources, ("AH_TOKEN",))
                 self.assertEqual(caught.exception.stream, destination)
@@ -201,6 +205,62 @@ class SecretGuardTests(unittest.TestCase):
         self.assertEqual(guard.command_category((first, second)), "authentication-rejected")
         self.assertEqual(guard.command_category((io.BytesIO(b"unauthorized"), io.BytesIO(b"disk quota exceeded"))),
                          "storage-exhausted")
+
+    def test_build_phase_recognizes_progress_aliases_without_exposing_commands(self):
+        for phase in ("base", "galaxy", "builder", "final"):
+            for prefix in (b"", b"[2/4] "):
+                for destination in (0, 1):
+                    with self.subTest(phase=phase, prefix=prefix, stream=destination):
+                        streams = [io.BytesIO(), io.BytesIO()]
+                        streams[destination] = io.BytesIO(
+                            b"STEP 1/8: FROM private.example/base AS base\n"
+                            + prefix + b"STEP 1/12: FROM private.example/other AS " + phase.upper().encode()
+                            + b"\r\n" + prefix + b"STEP 2/12: RUN private-command private-value\n")
+                        self.assertEqual(guard.podman_build_phase(streams), phase)
+
+    def test_build_phase_ambiguous_unknown_and_oversized_output_stays_unknown(self):
+        base = b"STEP 1/7: FROM private.example/base AS base\n"
+        galaxy = b"[2/4] STEP 1/6: FROM base AS galaxy\n"
+        cases = ((b"unrecognized progress private-value\n", b""),
+                 (base, galaxy), (base + b"STEP 1/8: FROM base AS private-alias\n", b""),
+                 (base + b"STEP 1/8: FROM private.example/no-alias\n", b""),
+                 (base + b"x" * 32768 + b"\n", b""),
+                 (base + b"x" * 32768 + galaxy, b""),
+                 (b"pretend " + galaxy, b""), (galaxy.rstrip() + b" private-value\n", b""))
+        for left, right in cases:
+            with self.subTest(left_bytes=len(left), right_bytes=len(right)):
+                self.assertEqual(guard.podman_build_phase((io.BytesIO(left), io.BytesIO(right))), "unknown")
+        self.assertEqual(guard.podman_build_phase((io.BytesIO(galaxy), io.BytesIO(galaxy))), "galaxy")
+
+    def test_failed_real_child_build_diagnostics_are_opt_in_and_output_stays_private(self):
+        script = ("import sys; print('STEP 1/8: FROM private.example/image AS galaxy'); "
+                  "print('private build output'); sys.exit(23)")
+        for enabled in (False, True):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with self.subTest(enabled=enabled), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                with self.assertRaises(guard.GuardError) as caught:
+                    guard.captured([sys.executable, "-c", script], build_diagnostics=enabled)
+            self.assertEqual(guard.build_error_metadata(caught.exception),
+                             {"build_phase": "galaxy" if enabled else "unknown",
+                              "exit_status": 23 if enabled else None})
+            self.assertEqual(caught.exception.category, "command-failed")
+            self.assertNotIn("private", str(caught.exception))
+            self.assertEqual(stdout.getvalue() + stderr.getvalue(), "")
+
+    def test_build_metadata_rejects_unbounded_or_text_exit_status_and_revalidates(self):
+        for status in (None, True, False, 0, -128, 256, "23", CANARY, 1.5, []):
+            with self.subTest(status_type=type(status).__name__):
+                error = guard.GuardError("fixed", build_phase=CANARY, exit_status=status)
+                self.assertEqual(guard.build_error_metadata(error), {"build_phase": "unknown", "exit_status": None})
+                error.build_phase, error.exit_status = CANARY, status
+                self.assertEqual(guard.build_error_metadata(error), {"build_phase": "unknown", "exit_status": None})
+        for status in (-127, -9, 1, 125, 255):
+            self.assertEqual(guard.build_error_metadata(guard.GuardError("fixed", build_phase="builder", exit_status=status)),
+                             {"build_phase": "builder", "exit_status": status})
+        with patch.object(guard.subprocess, "run") as run:
+            with self.assertRaises(guard.GuardError):
+                guard.captured(["synthetic-command"], build_diagnostics="true")
+            run.assert_not_called()
 
     def test_start_timeout_and_output_bound_categories_do_not_expose_exceptions(self):
         failures = ((subprocess.TimeoutExpired([CANARY], 1, output=CANARY, stderr=CANARY), "command-timeout"),
