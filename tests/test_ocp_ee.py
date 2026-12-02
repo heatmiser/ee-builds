@@ -459,7 +459,7 @@ class SubprocessDiagnosticTests(unittest.TestCase):
                             return runner(argv, cwd)
 
                         action = (lambda *args: build(*args, run=run, opener=Mirror())) if command == "build" \
-                            else (lambda *args: publish(*args, run=run))
+                            else (lambda *args, **kwargs: publish(*args, run=run, **kwargs))
                         arguments = (["--release", "4.22.22", "--base", BASE, "--commit", COMMIT,
                                       "--run-id", "123-1", "--output", str(output), "--pr", "64"]
                                      if command == "build" else
@@ -800,6 +800,30 @@ class BuildAndPublishTests(unittest.TestCase):
         self.assertEqual([argv[-1].rsplit(":", 1)[1] for argv in pushes], ["22-aaaaaaaaaaaa-123-1", "22"])
         self.assertTrue(all(argv[-2] == IMAGE_ID for argv in pushes))
         self.assertEqual(result["published_image"], "quay.io/s4v0/" + EE.image_name("4.22.22") + "@" + DIGEST)
+
+    def test_unique_only_publication_pushes_build_tag_and_preserves_receipt_tags(self):
+        receipt, runner = self.build()
+        result = EE.publish(receipt, "quay.io/s4v0", runner, unique_only=True)
+        pushes = [argv for argv in runner.commands if argv[:2] == ["podman", "push"]]
+        self.assertEqual(len(pushes), 1)
+        self.assertEqual(pushes[0][-1], "docker://quay.io/s4v0/dcm-ocp-ee-4.22:22-aaaaaaaaaaaa-123-1")
+        self.assertEqual(result["tags"], ["22-aaaaaaaaaaaa-123-1", "22"])
+        self.assertEqual(result["published_tags"], ["quay.io/s4v0/dcm-ocp-ee-4.22:22-aaaaaaaaaaaa-123-1"])
+        EE.validate_receipt(result)
+        self.assertFalse((receipt.parent / "push-1.digest").exists())
+
+    def test_unique_only_rejects_stable_pr_and_invalid_mode_before_push(self):
+        for selection, pr, registry, mode in (("stable-4.22", "", "quay.io/s4v0", True),
+                                               ("4.22.22", "65", "ghcr.io/heatmiser", True),
+                                               ("4.22.22", "", "quay.io/s4v0", "true")):
+            with self.subTest(selection=selection, pr=pr, mode=mode):
+                output = Path(self.temporary.name) / ("unique-invalid-" + str(mode) + pr + selection)
+                runner = Runner()
+                receipt = EE.build(selection, BASE, COMMIT, "123-1", output, pr=pr,
+                                   run=runner, opener=Mirror())
+                runner.commands.clear()
+                with self.assertRaises(ValueError): EE.publish(receipt, registry, runner, unique_only=mode)
+                self.assertFalse(any(argv[:2] == ["podman", "push"] for argv in runner.commands))
 
     def test_cross_stream_builds_and_publication_use_matching_repositories(self):
         for version in ("4.22.14", "5.0.1"):

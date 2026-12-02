@@ -213,6 +213,41 @@ Deploy credentials and registry write access are separate from the successful
 test-environment builds and download audit. No publication, permission expansion,
 dependent-job enablement or registry operation follows from this readiness change.
 
+### Opt-in Quay release canary
+
+`build-versioned-ocp-ee.yml` accepts `quay_canary`, a boolean defaulting to false.
+The canary requires an explicit manual dispatch in `heatmiser/ee-builds`, exactly
+release `4.22.22`, and this previously qualified Base input:
+
+`quay.io/s4v0/dcm-base-ee@sha256:57d977006f7b8182d0aa2a90ee089b93fd37d0070f8d568e5be3821d3e9c8204`
+
+Preparation rejects other canary selections before registry authentication. The
+normal release build runs in `deploy`; the normal patch/build publisher stays held.
+The separate canary helper binds the checked build receipt to the workflow source,
+run and attempt, checks the checkout revision, and calls the production publisher
+with `unique_only=True`. This pushes only the receipt's first build tag:
+`quay.io/s4v0/dcm-ocp-ee-4.22:22-<commit12>-<run>-<attempt>`. It does not push `22`
+or `latest`, alter package visibility, or delete tags. Uniqueness comes from the
+run/attempt identity; this is not a claim that registry immutability is configured.
+The unique-only API/CLI mode rejects PR and stable-selection receipts; ordinary
+publication retains its existing tag selection and remains workflow-disabled.
+
+After pushing by immutable local image ID with the existing runtime and all-layer
+credential gates, one fresh rootless Podman store pulls the remote tag and checks
+its RepoDigests against the push evidence. A second fresh store pulls only by that
+digest and verifies image configuration identity, exact installer/client release
+and payload, version/expiry labels, and configuration/history/all retained layers.
+The matcher uses the four supplied deploy inputs and the actual runner job token;
+the existing public Quay namespace exception and protected Basic pairs still apply.
+
+Only the credential-checked `SUMMARY.json` and `SHA256SUMS` may be uploaded, after
+an explicit exact-file guard succeeds. Private transport logs and OCI payloads are
+runner-ephemeral. Helper authfiles are removed on success/failure and the job's
+existing `always()` cleanup removes its primary authfile. A failure after a push
+can leave the unique tag published without a successful qualification artifact.
+A later offline audit cannot reconstruct the ephemeral job token. This route needs
+separate hosted qualification; offline tests do not establish registry behavior.
+
 ## Plain-container builds
 
 ### Select a project
@@ -434,7 +469,7 @@ event handling, OpenShift release selection or registry push behavior.
 | Development EE manual selection | Only `dcm-base-ee`; both selection job and worker check active catalog status |
 | Required base EE inputs | Missing Red Hat, Automation Hub or landing-zone values stop the build before registry authentication |
 | PR selection | Retains changed-project selection and fork exclusion |
-| Publication/dependent jobs | Every registry publisher and the dependent OpenShift jobs remain held |
+| Publication/dependent jobs | Regular publishers and dependent OpenShift jobs remain held; the explicit unique-tag Quay canary is separate |
 | Source | Review the exact qualified source, perform the required precommit secret scan, then commit and push the topic branch with upstream tracking when authorized |
 | Push scope | Topic push does not match main-only push triggers; an existing PR can still trigger workflows on synchronization |
 

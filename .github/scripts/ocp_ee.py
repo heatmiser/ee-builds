@@ -456,13 +456,16 @@ def build(selection, base, commit, run_id, output, pr="", run=execute, opener=ur
     return output / "receipt.json"
 
 
-def publish(receipt, registry, run=execute):
+def publish(receipt, registry, run=execute, *, unique_only=False):
+    require(type(unique_only) is bool, "Invalid publication mode")
     require(re.fullmatch(r"(?:quay\.io|ghcr\.io)/[a-z0-9_-]+", registry), "Invalid image registry namespace")
     record = json.loads(receipt.read_text())
     validate_receipt(record)
     check_stream(record["stream"])
     image = image_name(record["release"])
     require(bool(record["pr"]) == registry.startswith("ghcr.io/"), "PR builds publish only to GHCR; releases only to Quay")
+    require(not unique_only or (not record["pr"] and record["selection"] == record["release"]),
+            "Unique-only publication requires an exact Quay release build")
     record["image_id"] = normalize_image_id(record["image_id"])
     # Recheck immutable local content before any tag can reach a registry.
     installer = checked_operation("publication installer verification",
@@ -473,7 +476,8 @@ def publish(receipt, registry, run=execute):
     ci_secrets.inspect_bytes(json.dumps(record))
     ci_secrets.inspect_image("sha256:" + record["image_id"])
     destinations, expected_digest = [], None
-    for index, tag in enumerate(record["tags"]):
+    selected_tags = record["tags"][:1] if unique_only else record["tags"]
+    for index, tag in enumerate(selected_tags):
         destination = f"{registry}/{image}:{tag}"
         digestfile = receipt.parent / f"push-{index}.digest"
         require(not digestfile.exists(), "Push evidence already exists; inspect the previous publication")
@@ -512,6 +516,7 @@ def main():
     publisher = commands.add_parser("publish")
     publisher.add_argument("--receipt", required=True, type=Path)
     publisher.add_argument("--registry", required=True)
+    publisher.add_argument("--unique-only", action="store_true")
     args = parser.parse_args()
     try:
         if args.command == "matrix":
@@ -538,7 +543,7 @@ def main():
             receipt = build(args.release, args.base, args.commit, args.run_id, args.output, args.pr)
             print(receipt)
         else:
-            record = publish(args.receipt, args.registry)
+            record = publish(args.receipt, args.registry, unique_only=args.unique_only)
             summary = (f"OpenShift {record['release']} EE published\n\n"
                        + "\n".join(f"- `{tag}`" for tag in record["published_tags"])
                        + f"\n\nDeployment reference: `{record['published_image']}`\n"

@@ -163,7 +163,7 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
                     initialized += 1
         self.assertEqual(initialized, 10)
 
-    def test_every_ee_publisher_is_explicitly_held(self):
+    def test_every_regular_ee_publisher_is_explicitly_held(self):
         publishers = []
         for name in EE_WORKFLOWS:
             for job_id, job in workflow(name)["jobs"].items():
@@ -176,6 +176,34 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
             with self.subTest(workflow=name, job=job_id, step=step["name"]):
                 # A held job is insufficient: each publisher must remain held if moved.
                 self.assertEqual(step.get("if"), "${{ false }}")
+
+    def test_quay_canary_is_manual_pinned_and_separate_from_held_publishers(self):
+        data = workflow("build-versioned-ocp-ee.yml")
+        inputs = data["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(inputs["quay_canary"]["type"], "boolean")
+        self.assertEqual(inputs["quay_canary"]["default"], "false")
+        prepare = data["jobs"]["prepare"]["steps"]
+        validate = next(s for s in prepare if s["name"] == "Validate Quay canary selection")
+        self.assertEqual(validate["if"], "inputs.quay_canary")
+        self.assertIn("--validate-only", validate["run"])
+        self.assertLess(prepare.index(validate), next(i for i,s in enumerate(prepare) if "registry-login" in s.get("run", "")))
+        job = data["jobs"]["build"]
+        self.assertEqual(job["environment"], "deploy")
+        steps = job["steps"]
+        canary = next(s for s in steps if s["name"] == "Qualify unique Quay canary")
+        self.assertEqual(canary["if"], "github.event_name == 'workflow_dispatch' && github.repository == 'heatmiser/ee-builds' && inputs.quay_canary && inputs.versions == '4.22.22'")
+        self.assertIn("--receipt", canary["run"])
+        self.assertNotIn("--registry", canary["run"])
+        self.assertEqual(set(canary["env"]), {"CI_SECRET_" + name for name in
+                         ("QUAY_USERNAME", "QUAY_PASSWORD", "REDHAT_USERNAME", "REDHAT_PASSWORD", "GITHUB_TOKEN")})
+        upload = next(s for s in steps if s["name"] == "Preserve Quay canary qualification")
+        self.assertIn("inputs.quay_canary", upload["if"])
+        self.assertIn("steps.quay_canary_files.outcome == 'success'", upload["if"])
+        self.assertEqual(upload["with"]["path"].splitlines(),
+                         ["${{ runner.temp }}/quay-canary/public/SUMMARY.json", "${{ runner.temp }}/quay-canary/public/SHA256SUMS"])
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        self.assertEqual(steps[-1]["run"], "python3 .github/scripts/ci_secrets.py cleanup-auth")
+        self.assertEqual(steps[-1]["if"], "always()")
 
     def test_dependent_jobs_hold_without_discarding_fresh_base_requirements(self):
         for name in EE_WORKFLOWS[:2]:
