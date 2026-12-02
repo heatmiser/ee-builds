@@ -308,6 +308,14 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
                 for report in reports:
                     self.assertEqual(report["if"], f"steps.{push_id}.outcome == 'success'")
 
+        dependent = workflow("push-ee-build.yml")["jobs"]["build-ocp-ees"]
+        self.assertTrue(dependent["if"].startswith("false && "))
+        pushes = [step for step in dependent["steps"] if step.get("id") == "push_to_quay"]
+        self.assertEqual(len(pushes), 1)
+        self.assertEqual(pushes[0]["if"], "${{ false }}")
+        report = next(step for step in dependent["steps"] if step["name"] == "Print summary")
+        self.assertEqual(report["if"], "${{ !matrix.versioned && steps.push_to_quay.outcome == 'success' }}")
+
     def test_independent_plan_handoffs_and_builds_remain_available(self):
         for name, prefix, directory in (
                 ("pr-ocp-ee-build.yml", "ocp-ee-pr-plan", "ocp-ee-plan"),
