@@ -262,6 +262,75 @@ class SecretGuardTests(unittest.TestCase):
                 guard.captured(["synthetic-command"], build_diagnostics="true")
             run.assert_not_called()
 
+    def test_resolver_formats_report_only_allowed_declarations(self):
+        allowed = ("ansible.controller:4.4.8", "redhat.satellite:3.14.0", "containers.podman:*")
+        headers = (("Failed to resolve the requested dependencies map. Could not satisfy the following requirements:",
+                    "constraints-unsatisfied"),
+                   ("Failed to resolve the requested dependencies map. Got the candidate private.value:9.0.0 "
+                    "(direct request) which didn't satisfy all of the following requirements:", "candidate-inconsistent"))
+        for header, reason in headers:
+            for destination in (0, 1):
+                streams = [io.BytesIO(), io.BytesIO()]
+                streams[destination] = io.BytesIO(("ERROR! " + header + "\n"
+                    "* ansible.controller:4.4.8 (direct request)\n"
+                    "* containers.podman:* (direct request)\n"
+                    "* private.value:9.0.0 (dependency of private.parent:8.0.0)\n"
+                    "* redhat.satellite:99.0.0 (direct request)\n").encode())
+                self.assertEqual(guard.galaxy_resolver_metadata(streams, allowed),
+                                 {"galaxy_reason": reason,
+                                  "galaxy_requirements": ("ansible.controller:4.4.8", "containers.podman:*")})
+
+    def test_resolver_unknown_conflicting_and_oversized_input_stays_unknown(self):
+        header = b"Failed to resolve the requested dependencies map. Could not satisfy the following requirements:\n"
+        other = (b"Failed to resolve the requested dependencies map. Got the candidate a.b:1.0.0 "
+                 b"(direct request) which didn't satisfy all of the following requirements:\n")
+        unknown = {"galaxy_reason": "unknown", "galaxy_requirements": ()}
+        for streams in ((b"private unrecognized error\n", b""), (header, other),
+                        (header + b"x" * 16385, b""), (header + b"x\n" * (2 * 1024 * 1024), b"")):
+            self.assertEqual(guard.galaxy_resolver_metadata(tuple(map(io.BytesIO, streams)), ("a.b:1.0.0",)), unknown)
+        # A name elsewhere in output is not a resolver cause, and an undeclared
+        # version must not be promoted into an identifier from the raw stream.
+        result = guard.galaxy_resolver_metadata((io.BytesIO(b"* a.b:1.0.0\n" + header
+                     + b"* a.b:2.0.0 (direct request)\nprivate trailer\n* a.b:1.0.0\n"),), ("a.b:1.0.0",))
+        self.assertEqual(result, {"galaxy_reason": "constraints-unsatisfied", "galaxy_requirements": ()})
+
+    def test_resolver_metadata_revalidates_reason_allowlist_and_field_bounds(self):
+        for invalid in (CANARY, [CANARY], ["https://private.example/value"], ["a.b:>=1.0.0"],
+                        ["a.b:1.0.0\n"], [True], ["a.b:1.0.0"] * 129):
+            self.assertEqual(guard.safe_galaxy_requirements(invalid), ())
+        error = guard.GuardError("fixed", galaxy_reason="constraints-unsatisfied",
+                                 galaxy_requirements=("a.b:1.0.0", "c.d:2.0.0"))
+        self.assertEqual(guard.galaxy_error_metadata(error, ("a.b:1.0.0",)),
+                         {"galaxy_reason": "constraints-unsatisfied", "galaxy_requirements": ("a.b:1.0.0",)})
+        error.galaxy_reason, error.galaxy_requirements = CANARY, ("a.b:1.0.0",)
+        self.assertEqual(guard.galaxy_error_metadata(error, ("a.b:1.0.0",)),
+                         {"galaxy_reason": "unknown", "galaxy_requirements": ()})
+
+    def test_real_capture_resolver_metadata_is_opt_in_and_credential_detection_wins(self):
+        output = ("STEP 1/8: FROM private.example/image AS galaxy\n"
+                  "ERROR! Failed to resolve the requested dependencies map. Could not satisfy the following requirements:\n"
+                  "* a.b:1.0.0 (direct request)\n")
+        for enabled, declarations in ((False, ("a.b:1.0.0",)), (True, ()), (True, ("a.b:1.0.0",))):
+            script = "import sys; sys.stderr.write(" + repr(output) + "); sys.exit(1)"
+            with self.assertRaises(guard.GuardError) as caught:
+                guard.captured([sys.executable, "-c", script], build_diagnostics=enabled,
+                               galaxy_requirements=declarations)
+            self.assertEqual(guard.galaxy_error_metadata(caught.exception, declarations),
+                             {"galaxy_reason": "constraints-unsatisfied" if enabled and declarations else "unknown",
+                              "galaxy_requirements": declarations if enabled and declarations else ()})
+            self.assertNotIn("private.example", str(caught.exception))
+        for encoded in guard.patterns({"CI_SECRET_AH_TOKEN": CANARY}):
+            script = "import sys; sys.stderr.buffer.write(" + repr(output.encode() + encoded) + "); sys.exit(1)"
+            with patch.dict(os.environ, CI_SECRET_AH_TOKEN=CANARY), \
+                    patch.object(guard, "galaxy_resolver_metadata") as classify:
+                with self.assertRaises(guard.GuardError) as caught:
+                    guard.captured([sys.executable, "-c", script], build_diagnostics=True,
+                                   galaxy_requirements=("a.b:1.0.0",))
+                classify.assert_not_called()
+            self.assertEqual(caught.exception.category, "credential-detected")
+            self.assertEqual(guard.galaxy_error_metadata(caught.exception, ("a.b:1.0.0",)),
+                             {"galaxy_reason": "unknown", "galaxy_requirements": ()})
+
     def test_start_timeout_and_output_bound_categories_do_not_expose_exceptions(self):
         failures = ((subprocess.TimeoutExpired([CANARY], 1, output=CANARY, stderr=CANARY), "command-timeout"),
                     (FileNotFoundError(CANARY), "command-unavailable"),

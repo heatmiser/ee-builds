@@ -12,6 +12,8 @@ import shutil
 import tempfile
 import urllib.parse
 
+import yaml
+
 import ci_secrets as guard
 from ee_projects import require_active
 
@@ -28,11 +30,37 @@ class BuildError(guard.GuardError):
     """Only fixed stage/category metadata may cross the CLI output boundary."""
 
     def __init__(self, stage, category, *, sources=(), stream="unknown", command_status="unknown",
-                 build_phase="unknown", exit_status=None):
+                 build_phase="unknown", exit_status=None, galaxy_reason="unknown", galaxy_requirements=()):
         self.stage = stage if isinstance(stage, str) and stage in BUILD_STAGES else "unknown"
         super().__init__("Protected EE build failed", category=category, sources=sources,
                          stream=stream, command_status=command_status,
-                         build_phase=build_phase, exit_status=exit_status)
+                         build_phase=build_phase, exit_status=exit_status,
+                         galaxy_reason=galaxy_reason, galaxy_requirements=galaxy_requirements)
+
+
+def declared_galaxy_requirements(project):
+    """Opt in only Satellite's reviewed declaration file; do not affect builds."""
+    if project != "auto-satellite-ee":
+        return ()
+    path = ROOT / project / "requirements.yml"
+    try:
+        if path.is_symlink() or path.stat().st_size > 65536:
+            return ()
+        record = yaml.safe_load(path.read_text())
+        items = record["collections"]
+        if not isinstance(items, list) or len(items) > 128:
+            return ()
+        identifiers = []
+        for item in items:
+            if not isinstance(item, dict) or not set(item) <= {"name", "version"}:
+                return ()
+            name, version = item["name"], item.get("version", "*")
+            if type(name) is not str or type(version) is not str:
+                return ()
+            identifiers.append(name + ":" + version)
+        return guard.safe_galaxy_requirements(identifiers)
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
+        return ()
 
 
 def protect_containerfile(text):
@@ -83,6 +111,7 @@ def write_git_credentials(config, credentials, *, mounted_path="/run/secrets/git
 
 def build(project, tag, commit):
     stage = "eligibility"
+    galaxy_requirements = ()
     try:
         require_active(project, root=ROOT)
         stage = "identity"
@@ -125,18 +154,20 @@ def build(project, tag, commit):
             with config.open("w") as stream:
                 settings.write(stream)
             write_git_credentials(git, credentials)
+            galaxy_requirements = declared_galaxy_requirements(project)
             stage = "podman-build"
             guard.captured(["podman", "build", "--secret", f"id=galaxy_config,src={config}",
                             "--secret", f"id=git_config,src={git}",
                             "--secret", f"id=git_credentials,src={credentials}", "--tag", f"{project}:{tag}",
                             "--tag", f"{project}:{commit}", str(context)], cwd=context, capture_result=False,
-                           build_diagnostics=True)
+                           build_diagnostics=True, galaxy_requirements=galaxy_requirements)
             stage = "image-inspection"
             guard.inspect_image(f"{project}:{tag}")
             stage = "workspace-cleanup"
     except (ValueError, KeyError, TypeError, OSError, configparser.Error) as error:
         raise BuildError(stage, guard.error_category(error), **guard.error_metadata(error),
-                         **guard.build_error_metadata(error)) from None
+                         **guard.build_error_metadata(error),
+                         **guard.galaxy_error_metadata(error, galaxy_requirements)) from None
 
 
 def main():
@@ -159,6 +190,10 @@ def main():
             metadata = guard.build_error_metadata(error)
             status = metadata["exit_status"] if metadata["exit_status"] is not None else "unknown"
             message += f"; build-phase={metadata['build_phase']}; exit-status={status}"
+            if args.project == "auto-satellite-ee" and metadata["build_phase"] == "galaxy":
+                galaxy = guard.galaxy_error_metadata(error, declared_galaxy_requirements(args.project))
+                identifiers = ",".join(galaxy["galaxy_requirements"]) or "unknown"
+                message += f"; galaxy-reason={galaxy['galaxy_reason']}; requirements={identifiers}"
         message += "; no public output prepared\n"
         try:
             guard.inspect_bytes(message)

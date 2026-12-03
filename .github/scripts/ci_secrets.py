@@ -52,13 +52,14 @@ ERROR_CATEGORIES = frozenset({
     *(name for name, _ in COMMAND_HINTS),
 })
 BUILD_PHASES = frozenset({"base", "galaxy", "builder", "final"})
+GALAXY_REASONS = frozenset({"constraints-unsatisfied", "candidate-inconsistent", "unknown"})
 
 
 class GuardError(ValueError):
     """A fixed diagnostic, never a value, matching text, filename or tool error."""
 
     def __init__(self, message, *, category="protection-denied", sources=(), stream="unknown", command_status="unknown",
-                 build_phase="unknown", exit_status=None):
+                 build_phase="unknown", exit_status=None, galaxy_reason="unknown", galaxy_requirements=()):
         super().__init__(message)
         self.category = safe_category(category)
         self.sources = safe_sources(sources)
@@ -66,6 +67,68 @@ class GuardError(ValueError):
         self.command_status = command_status if command_status in ("success", "failure") else "unknown"
         self.build_phase = safe_build_phase(build_phase)
         self.exit_status = safe_exit_status(exit_status)
+        self.galaxy_reason = galaxy_reason if type(galaxy_reason) is str and galaxy_reason in GALAXY_REASONS else "unknown"
+        self.galaxy_requirements = safe_galaxy_requirements(galaxy_requirements)
+
+
+def safe_galaxy_requirements(requirements):
+    """Only bounded collection identifiers and exact versions, never resolver text."""
+    if not isinstance(requirements, (tuple, list, set, frozenset)) or len(requirements) > 128:
+        return ()
+    pattern = r"[a-z][a-z0-9_]{0,63}\.[a-z][a-z0-9_]{0,63}:(?:\*|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}[A-Za-z0-9.+-]{0,40})"
+    if any(type(item) is not str or not re.fullmatch(pattern, item) for item in requirements):
+        return ()
+    return tuple(sorted(set(requirements)))
+
+
+def galaxy_error_metadata(error, allowed=()):
+    reason = getattr(error, "galaxy_reason", "unknown")
+    if type(reason) is not str or reason not in GALAXY_REASONS:
+        reason = "unknown"
+    identifiers = set(safe_galaxy_requirements(getattr(error, "galaxy_requirements", ())))
+    identifiers.intersection_update(safe_galaxy_requirements(allowed))
+    return {"galaxy_reason": reason,
+            "galaxy_requirements": tuple(sorted(identifiers)) if reason != "unknown" else ()}
+
+
+def galaxy_resolver_metadata(streams, allowed):
+    """Read already credential-checked streams; allow only declared requirement IDs.
+
+    These two structured formats describe resolver causes, not package availability.
+    Streams have no shared ordering; conflicting formats or oversized input stay unknown.
+    """
+    reasons, identifiers = set(), set()
+    allowed = set(safe_galaxy_requirements(allowed))
+    unknown = {"galaxy_reason": "unknown", "galaxy_requirements": ()}
+    for stream in streams:
+        stream.seek(0)
+        in_causes, size = False, 0
+        while line := stream.readline(16385):
+            size += len(line)
+            if len(line) > 16384 or size > 4 * 1024 * 1024:
+                return unknown
+            text = line.strip()
+            if text.startswith(b"ERROR! "):
+                text = text[7:]
+            if text == (b"Failed to resolve the requested dependencies map. "
+                        b"Could not satisfy the following requirements:"):
+                reasons.add("constraints-unsatisfied")
+                in_causes = True
+            elif (text.startswith(b"Failed to resolve the requested dependencies map. Got the candidate ")
+                  and text.endswith(b"which didn't satisfy all of the following requirements:")):
+                reasons.add("candidate-inconsistent")
+                in_causes = True
+            elif in_causes:
+                match = re.fullmatch(rb"\* ([a-z0-9_.]+:[A-Za-z0-9.*+-]+)(?: \([^\r\n]*\))?", text)
+                if match:
+                    item = match[1].decode("ascii")
+                    if item in allowed:
+                        identifiers.add(item)
+                elif text:
+                    in_causes = False
+    if len(reasons) != 1:
+        return unknown
+    return {"galaxy_reason": reasons.pop(), "galaxy_requirements": tuple(sorted(identifiers))}
 
 
 def safe_build_phase(phase):
@@ -263,7 +326,8 @@ def child_env():
     return env
 
 
-def captured(argv, *, cwd=None, input=None, timeout=3600, capture_result=True, build_diagnostics=False):
+def captured(argv, *, cwd=None, input=None, timeout=3600, capture_result=True, build_diagnostics=False,
+             galaxy_requirements=()):
     """Never forward raw command output, including output from failed commands."""
     if type(build_diagnostics) is not bool:
         raise GuardError("Invalid diagnostic selection")
@@ -288,9 +352,13 @@ def captured(argv, *, cwd=None, input=None, timeout=3600, capture_result=True, b
                                  sources=matching_sources(stream), stream=stream_name,
                                  command_status="failure" if result.returncode else "success") from None
         if result.returncode:
+            category = command_category((stdout, stderr))
             metadata = ({"build_phase": podman_build_phase((stdout, stderr)),
                          "exit_status": result.returncode} if build_diagnostics else {})
-            raise GuardError("Protected command failed", category=command_category((stdout, stderr)), **metadata)
+            if (build_diagnostics and metadata["build_phase"] == "galaxy"
+                    and category == "dependency-installation-failed" and safe_galaxy_requirements(galaxy_requirements)):
+                metadata.update(galaxy_resolver_metadata((stdout, stderr), galaxy_requirements))
+            raise GuardError("Protected command failed", category=category, **metadata)
         if not capture_result:
             return b""
         stdout.seek(0)
