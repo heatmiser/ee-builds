@@ -54,8 +54,21 @@ jobs:
           CI_SECRET_REDHAT_PASSWORD: ${{ secrets.REDHAT_PASSWORD }}
         run: python3 -B .github/scripts/ci_redhat_base_access.py --verify-summary
 
-      - name: Preserve guarded diagnostic summary
+      - name: Check exact public files for credential values
+        id: secret_files
         if: always() && steps.cleanup.outcome == 'success' && steps.summary_guard.outcome == 'success'
+        env:
+          CI_SECRET_REDHAT_USERNAME: ${{ secrets.REDHAT_USERNAME }}
+          CI_SECRET_REDHAT_PASSWORD: ${{ secrets.REDHAT_PASSWORD }}
+        run: |
+          python3 -B .github/scripts/ci_secrets.py files \
+            "${{ runner.temp }}/ee-redhat-base-public-${{ github.run_id }}-${{ github.run_attempt }}/SUMMARY.json" \
+            "${{ runner.temp }}/ee-redhat-base-public-${{ github.run_id }}-${{ github.run_attempt }}/SHA256SUMS"
+
+      - name: Preserve guarded diagnostic summary
+        if: >-
+          always() && steps.cleanup.outcome == 'success' &&
+          steps.summary_guard.outcome == 'success' && steps.secret_files.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: redhat-base-access-${{ github.run_id }}-${{ github.run_attempt }}

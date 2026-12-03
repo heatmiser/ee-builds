@@ -57,7 +57,7 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
         for step in steps:
             if 'uses' in step:
                 self.assertRegex(step['uses'], r'^actions/(checkout|upload-artifact)@[a-f0-9]{40}$')
-            if 'run' in step:
+            if 'run' in step and step.get('id') != 'secret_files':
                 self.assertRegex(step['run'], r'^python3 -B \.github/scripts/ci_redhat_base_access\.py --'
                                              r'(validate-only|run|cleanup|verify-summary)$')
         command_steps = [s for s in steps if s.get('run', '').endswith('--run')]
@@ -66,7 +66,7 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
         expected = {'CI_SECRET_REDHAT_USERNAME': '${{ secrets.REDHAT_USERNAME }}',
                     'CI_SECRET_REDHAT_PASSWORD': '${{ secrets.REDHAT_PASSWORD }}'}
         secret_steps = [s for s in steps if 'env' in s]
-        self.assertEqual(len(secret_steps), 2)
+        self.assertEqual(len(secret_steps), 3)
         self.assertTrue(all(s['env'] == expected for s in secret_steps))
         self.assertLess(steps.index(next(s for s in steps if s.get('run', '').endswith('--validate-only'))),
                         steps.index(command_steps[0]))
@@ -75,18 +75,25 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
         steps = workflow('check-redhat-base-access.yml')['jobs']['manifest-access']['steps']
         cleanup = next(s for s in steps if s.get('id') == 'cleanup')
         guard = next(s for s in steps if s.get('id') == 'summary_guard')
+        files = next(s for s in steps if s.get('id') == 'secret_files')
         upload = next(s for s in steps if s.get('uses', '').startswith('actions/upload-artifact@'))
         self.assertEqual(cleanup['if'], 'always()')
         self.assertEqual(cleanup['run'], 'python3 -B .github/scripts/ci_redhat_base_access.py --cleanup')
         self.assertIn("steps.cleanup.outcome == 'success'", guard['if'])
         self.assertIn("steps.probe.outcome == 'failure'", guard['if'])
         self.assertIn("steps.probe.outcome == 'success'", guard['if'])
+        self.assertEqual(files['if'], "always() && steps.cleanup.outcome == 'success' && "
+                                     "steps.summary_guard.outcome == 'success'")
         self.assertEqual(upload['if'], "always() && steps.cleanup.outcome == 'success' && "
-                                      "steps.summary_guard.outcome == 'success'")
+                                      "steps.summary_guard.outcome == 'success' && steps.secret_files.outcome == 'success'")
         self.assertLess(steps.index(cleanup), steps.index(guard))
-        self.assertLess(steps.index(guard), steps.index(upload))
+        self.assertLess(steps.index(guard), steps.index(files))
+        self.assertEqual(steps.index(files), steps.index(upload) - 1)
         prefix = '${{ runner.temp }}/ee-redhat-base-public-${{ github.run_id }}-${{ github.run_attempt }}/'
         self.assertEqual(upload['with']['path'].splitlines(), [prefix + 'SUMMARY.json', prefix + 'SHA256SUMS'])
+        self.assertEqual(files['run'], 'python3 -B .github/scripts/ci_secrets.py files \\\n'
+                                      '  "' + prefix + 'SUMMARY.json" \\\n'
+                                      '  "' + prefix + 'SHA256SUMS"\n')
         self.assertEqual(upload['with']['if-no-files-found'], 'error')
         self.assertEqual(upload['with']['retention-days'], '7')
 
