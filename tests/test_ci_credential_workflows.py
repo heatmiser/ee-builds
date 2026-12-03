@@ -25,6 +25,71 @@ def workflow(name):
 
 
 class CredentialContainmentWorkflowTests(unittest.TestCase):
+    def test_redhat_base_diagnostic_changes_trigger_offline_tests(self):
+        paths = workflow('test-ocp-ee.yml')['on']['pull_request']['paths']
+        required = {
+            '.github/scripts/ci_redhat_base_access.py',
+            '.github/workflows/check-redhat-base-access.yml',
+            'tests/test_ci_redhat_base_access.py',
+            'tests/test_ci_credential_workflows.py',
+        }
+        self.assertTrue(required.issubset(paths), required - set(paths))
+
+    def test_redhat_base_diagnostic_is_manual_main_deploy_and_manifest_only(self):
+        data = workflow('check-redhat-base-access.yml')
+        self.assertEqual(set(data['on']), {'workflow_dispatch'})
+        self.assertEqual(data['permissions'], {'contents': 'read'})
+        inputs = data['on']['workflow_dispatch']['inputs']
+        self.assertEqual(set(inputs), {'confirm_access'})
+        self.assertEqual(inputs['confirm_access']['type'], 'boolean')
+        self.assertEqual(inputs['confirm_access']['default'], 'false')
+        self.assertEqual(set(data['jobs']), {'manifest-access'})
+        job = data['jobs']['manifest-access']
+        self.assertEqual(job['environment'], 'deploy')
+        self.assertEqual(job['runs-on'], 'ubuntu-latest')
+        self.assertEqual(job['timeout-minutes'], '5')
+        for required in ("github.event_name == 'workflow_dispatch'", "github.repository == 'heatmiser/ee-builds'",
+                         "github.ref == 'refs/heads/main'", 'inputs.confirm_access'):
+            self.assertIn(required, job['if'])
+        steps = job['steps']
+        checkout = steps[0]
+        self.assertEqual(checkout['with'], {'persist-credentials': 'false', 'ref': '${{ github.sha }}'})
+        for step in steps:
+            if 'uses' in step:
+                self.assertRegex(step['uses'], r'^actions/(checkout|upload-artifact)@[a-f0-9]{40}$')
+            if 'run' in step:
+                self.assertRegex(step['run'], r'^python3 -B \.github/scripts/ci_redhat_base_access\.py --'
+                                             r'(validate-only|run|cleanup|verify-summary)$')
+        command_steps = [s for s in steps if s.get('run', '').endswith('--run')]
+        self.assertEqual(len(command_steps), 1)
+        self.assertNotIn('continue-on-error', command_steps[0])
+        expected = {'CI_SECRET_REDHAT_USERNAME': '${{ secrets.REDHAT_USERNAME }}',
+                    'CI_SECRET_REDHAT_PASSWORD': '${{ secrets.REDHAT_PASSWORD }}'}
+        secret_steps = [s for s in steps if 'env' in s]
+        self.assertEqual(len(secret_steps), 2)
+        self.assertTrue(all(s['env'] == expected for s in secret_steps))
+        self.assertLess(steps.index(next(s for s in steps if s.get('run', '').endswith('--validate-only'))),
+                        steps.index(command_steps[0]))
+
+    def test_redhat_base_diagnostic_upload_requires_cleanup_and_summary_guard(self):
+        steps = workflow('check-redhat-base-access.yml')['jobs']['manifest-access']['steps']
+        cleanup = next(s for s in steps if s.get('id') == 'cleanup')
+        guard = next(s for s in steps if s.get('id') == 'summary_guard')
+        upload = next(s for s in steps if s.get('uses', '').startswith('actions/upload-artifact@'))
+        self.assertEqual(cleanup['if'], 'always()')
+        self.assertEqual(cleanup['run'], 'python3 -B .github/scripts/ci_redhat_base_access.py --cleanup')
+        self.assertIn("steps.cleanup.outcome == 'success'", guard['if'])
+        self.assertIn("steps.probe.outcome == 'failure'", guard['if'])
+        self.assertIn("steps.probe.outcome == 'success'", guard['if'])
+        self.assertEqual(upload['if'], "always() && steps.cleanup.outcome == 'success' && "
+                                      "steps.summary_guard.outcome == 'success'")
+        self.assertLess(steps.index(cleanup), steps.index(guard))
+        self.assertLess(steps.index(guard), steps.index(upload))
+        prefix = '${{ runner.temp }}/ee-redhat-base-public-${{ github.run_id }}-${{ github.run_attempt }}/'
+        self.assertEqual(upload['with']['path'].splitlines(), [prefix + 'SUMMARY.json', prefix + 'SHA256SUMS'])
+        self.assertEqual(upload['with']['if-no-files-found'], 'error')
+        self.assertEqual(upload['with']['retention-days'], '7')
+
     def production_fixture(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

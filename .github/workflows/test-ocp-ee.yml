@@ -6,6 +6,10 @@ on:
     paths:
       - ".github/scripts/ci_secrets.py"
       - "tests/test_ci_secrets.py"
+      - ".github/scripts/ci_redhat_base_access.py"
+      - ".github/workflows/check-redhat-base-access.yml"
+      - "tests/test_ci_redhat_base_access.py"
+      - "tests/test_ci_credential_workflows.py"
       - ".github/scripts/ee_build.py"
       - "tests/test_ee_build.py"
       - ".github/scripts/ocp_ee.py"
