@@ -1,0 +1,79 @@
+---
+name: Check Red Hat EE Base Access
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_access:
+        description: 'Check the fixed AAP base manifest using deploy Red Hat credentials'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  manifest-access:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'heatmiser/ee-builds' &&
+      github.ref == 'refs/heads/main' && inputs.confirm_access
+    runs-on: ubuntu-latest
+    environment: deploy
+    timeout-minutes: 5
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Validate diagnostic selection and source
+        run: python3 -B .github/scripts/ci_redhat_base_access.py --validate-only
+
+      - name: Inspect fixed Red Hat base manifest
+        id: probe
+        env:
+          CI_SECRET_REDHAT_USERNAME: ${{ secrets.REDHAT_USERNAME }}
+          CI_SECRET_REDHAT_PASSWORD: ${{ secrets.REDHAT_PASSWORD }}
+        run: python3 -B .github/scripts/ci_redhat_base_access.py --run
+
+      - name: Remove private diagnostic authentication and storage
+        id: cleanup
+        if: always()
+        run: python3 -B .github/scripts/ci_redhat_base_access.py --cleanup
+
+      - name: Verify exact credential-checked summary files
+        id: summary_guard
+        if: >-
+          always() && steps.cleanup.outcome == 'success' &&
+          (steps.probe.outcome == 'success' || steps.probe.outcome == 'failure')
+        env:
+          CI_SECRET_REDHAT_USERNAME: ${{ secrets.REDHAT_USERNAME }}
+          CI_SECRET_REDHAT_PASSWORD: ${{ secrets.REDHAT_PASSWORD }}
+        run: python3 -B .github/scripts/ci_redhat_base_access.py --verify-summary
+
+      - name: Check exact public files for credential values
+        id: secret_files
+        if: always() && steps.cleanup.outcome == 'success' && steps.summary_guard.outcome == 'success'
+        env:
+          CI_SECRET_REDHAT_USERNAME: ${{ secrets.REDHAT_USERNAME }}
+          CI_SECRET_REDHAT_PASSWORD: ${{ secrets.REDHAT_PASSWORD }}
+        run: |
+          python3 -B .github/scripts/ci_secrets.py files \
+            "${{ runner.temp }}/ee-redhat-base-public-${{ github.run_id }}-${{ github.run_attempt }}/SUMMARY.json" \
+            "${{ runner.temp }}/ee-redhat-base-public-${{ github.run_id }}-${{ github.run_attempt }}/SHA256SUMS"
+
+      - name: Preserve guarded diagnostic summary
+        if: >-
+          always() && steps.cleanup.outcome == 'success' &&
+          steps.summary_guard.outcome == 'success' && steps.secret_files.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: redhat-base-access-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ee-redhat-base-public-${{ github.run_id }}-${{ github.run_attempt }}/SUMMARY.json
+            ${{ runner.temp }}/ee-redhat-base-public-${{ github.run_id }}-${{ github.run_attempt }}/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7

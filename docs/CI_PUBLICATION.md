@@ -13,6 +13,7 @@ qualification procedures.
 - [Temporary EE publication holds](#temporary-ee-publication-holds)
 - [Plain-container builds](#plain-container-builds)
 - [Workflow credential protection](#workflow-credential-protection)
+- [Red Hat base manifest diagnostic](#red-hat-base-manifest-diagnostic)
 - [Hosted qualification and private download audit](#hosted-qualification-and-private-download-audit)
 
 ## At a glance
@@ -601,3 +602,46 @@ Limit failures mean incomplete qualification, never successful inspection.
 
 Hosted canary/failure behavior and registry publication/digest qualification remain
 separate approval gates.
+
+## Red Hat base manifest diagnostic
+
+`Check Red Hat EE Base Access` is a separate manual workflow on `main`. Select
+`confirm_access=true` only for an approved registry-access check. It uses the
+`deploy` environment's `REDHAT_USERNAME` and `REDHAT_PASSWORD`; the test
+environment's `REDHAT_SA_*` inputs are not fallback credentials. A new workflow
+must first be integrated through a reviewed PR before this main-only route can run.
+
+The helper validates the repository, manual selection, workflow/source SHA and
+checkout before registry access. It calls the same `ci_secrets.login()` authfile
+writer as the production EE build. Writing an authfile does not authenticate to
+the registry; the subsequent manifest inspection exercises access.
+
+The target is fixed:
+`registry.redhat.io/ansible-automation-platform-26/ee-minimal-rhel9:latest`.
+One local Podman command inspects its remote manifest with TLS verification
+required, a private authfile, fresh vfs storage, and remote-engine mode disabled.
+Podman may make several HTTPS/authentication requests internally. The subprocess
+receives private HOME/XDG paths and no credential, proxy or remote-engine
+environment settings. System trust and configuration can still affect access.
+The check does not download image layers, run containers, build images or publish.
+
+The manifest command has a 120-second deadline and a 4 MiB bound per captured
+stream. Its dedicated process group is terminated on timeout or overflow. Raw
+stdout/stderr remain in memory and are never printed or uploaded. The selected
+credential pair and supported encodings, including Basic auth, are checked before
+fixed diagnostic classification. Categories are hints, not proof of a particular
+account, entitlement or server-side cause.
+
+After private authentication/storage cleanup, the helper creates only
+`SUMMARY.json` and `SHA256SUMS`. A separate always-run cleanup step and summary
+guard must both succeed before upload; a blocked access result may retain a safe
+summary while the job remains failed. Summary creation/validation errors suppress
+upload. Abrupt runner termination can prevent cleanup; any private residue must
+not be shared. Artifacts are retained for seven days.
+
+The summary binds the repository, workflow, commit, run and attempt. PASS proves
+current manifest access from that CI runner using the selected deploy credentials.
+It does not establish blob access, full build success, workstation/GitHub secret
+equality, or the digest used by an older build of mutable `latest`. The recorded
+manifest media type is not a registry manifest digest. Ordinary build and
+publication workflows are unchanged by this diagnostic.
