@@ -396,6 +396,81 @@ class ProtectedEEBuildTests(unittest.TestCase):
             else:
                 self.assertEqual(stderr.getvalue(), "")
 
+    def test_satellite_declarations_are_bounded_and_other_projects_do_not_opt_in(self):
+        declared = driver.declared_galaxy_requirements("auto-satellite-ee")
+        self.assertEqual(len(declared), 14)
+        self.assertIn("ansible.controller:4.4.8", declared)
+        self.assertIn("containers.podman:*", declared)
+        self.assertEqual(driver.declared_galaxy_requirements("dcm-base-ee"), ())
+        with tempfile.TemporaryDirectory() as name, patch.object(driver, "ROOT", Path(name)):
+            source = Path(name) / "auto-satellite-ee"
+            source.mkdir()
+            path = source / "requirements.yml"
+            for record in ({"collections": [{"name": "a.b", "version": "1.0.0\nprivate"}]},
+                           {"collections": [{"name": "https://private.example/a"}]},
+                           {"collections": [{"name": "a.b", "source": "private"}]},
+                           {"collections": "private"}, {"collections": [{"name": "a.b", "version": 1}]}, {}):
+                path.write_text(yaml.safe_dump(record))
+                self.assertEqual(driver.declared_galaxy_requirements("auto-satellite-ee"), ())
+            path.write_text("x" * 65537)
+            self.assertEqual(driver.declared_galaxy_requirements("auto-satellite-ee"), ())
+            path.unlink()
+            path.symlink_to(ROOT / "auto-satellite-ee/requirements.yml")
+            self.assertEqual(driver.declared_galaxy_requirements("auto-satellite-ee"), ())
+
+    def test_satellite_real_capture_failure_propagates_declared_resolver_cause_and_cleans_workspace(self):
+        capture = guard.captured
+        workspaces = []
+
+        def run(argv, **kwargs):
+            if argv[0] == "git":
+                return (COMMIT + "\n").encode()
+            if argv[0] == "ansible-builder":
+                context = Path(argv[argv.index("--context") + 1])
+                context.mkdir()
+                (context / "Containerfile").write_text(GENERATED)
+                workspaces.append(context.parent)
+                return b""
+            self.assertEqual(argv[:2], ["podman", "build"])
+            self.assertEqual(kwargs["galaxy_requirements"], driver.declared_galaxy_requirements("auto-satellite-ee"))
+            text = ("STEP 1/8: FROM private.example/base AS galaxy\n"
+                    "ERROR! Failed to resolve the requested dependencies map. Could not satisfy the following requirements:\n"
+                    "* ansible.controller:4.4.8 (direct request)\n* private.value:9.0.0 (direct request)\n")
+            return capture([sys.executable, "-c", "import sys; sys.stderr.write(" + repr(text) + "); sys.exit(1)"], **kwargs)
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", ["ee_build.py", "--project", "auto-satellite-ee", "--tag", "test", "--commit", COMMIT]), \
+                patch.dict(os.environ, CI_SECRET_AH_TOKEN="synthetic-resolver-token"), \
+                patch.object(guard, "captured", side_effect=run), patch.object(guard, "inspect_image") as image, \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as caught:
+                driver.main()
+        self.assertEqual(caught.exception.code, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "ERROR: protected EE build failed; stage=podman-build; "
+                         "category=dependency-installation-failed; build-phase=galaxy; exit-status=1; "
+                         "galaxy-reason=constraints-unsatisfied; requirements=ansible.controller:4.4.8; no public output prepared\n")
+        self.assertTrue(workspaces and all(not p.exists() for p in workspaces))
+        image.assert_not_called()
+
+    def test_satellite_cli_revalidates_identifiers_and_suppresses_fixed_field_collisions(self):
+        for secret in ("synthetic-private-value", "constraints-unsatisfied", "ansible.controller:4.4.8"):
+            error = driver.BuildError("podman-build", "dependency-installation-failed", build_phase="galaxy", exit_status=1,
+                                      galaxy_reason="constraints-unsatisfied", galaxy_requirements=("ansible.controller:4.4.8",))
+            error.galaxy_requirements = ("ansible.controller:4.4.8", "private.value:9.0.0")
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(sys, "argv", ["ee_build.py", "--project", "auto-satellite-ee", "--tag", "test", "--commit", COMMIT]), \
+                    patch.dict(os.environ, CI_SECRET_AH_TOKEN=secret), patch.object(driver, "build", side_effect=error), \
+                    contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit):
+                    driver.main()
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertNotIn("private.value", stderr.getvalue())
+            if secret == "synthetic-private-value":
+                self.assertIn("requirements=ansible.controller:4.4.8", stderr.getvalue())
+            else:
+                self.assertEqual(stderr.getvalue(), "")
+
     def test_cli_denies_even_fixed_diagnostics_when_they_match_a_supplied_value(self):
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.object(sys, "argv", ["ee_build.py", "--project", "dcm-base-ee", "--tag", "test", "--commit", COMMIT]), \
