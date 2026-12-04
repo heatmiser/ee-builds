@@ -86,21 +86,24 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def child_env(private):
+def child_env(private, *, home=None):
     # Registry auth is isolated outside the build context. Do not forward tokens
     # to builds, checks, or Git clones.
     allowed = ("PATH", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "TMPDIR")
     env = {key: os.environ[key] for key in allowed if key in os.environ}
-    env.update(HOME=str(private / "home"), REGISTRY_AUTH_FILE=str(private / "auth.json"))
+    # Rootless Podman derives its default image store from HOME. Publication
+    # must use the build HOME while retaining its own authfile and diagnostics.
+    env.update(HOME=str(private / "home" if home is None else home),
+               REGISTRY_AUTH_FILE=str(private / "auth.json"))
     return env
 
 
-def captured(stage, argv, private, *, cwd=None, input=None, timeout=3600):
+def captured(stage, argv, private, *, cwd=None, input=None, timeout=3600, home=None):
     require(re.fullmatch(r"[a-z0-9-]+", stage), "Invalid operation name")
     with (private / (stage + ".stdout")).open("wb") as out, (private / (stage + ".stderr")).open("wb") as err:
         try:
             result = subprocess.run(argv, cwd=cwd, input=input, stdout=out, stderr=err,
-                                    env=child_env(private), timeout=timeout, check=False)
+                                    env=child_env(private, home=home), timeout=timeout, check=False)
         except (OSError, subprocess.SubprocessError) as error:
             category = ("command-timeout" if isinstance(error, subprocess.TimeoutExpired) else
                         "command-unavailable" if isinstance(error, FileNotFoundError) else "command-start-failed")
@@ -605,18 +608,19 @@ def publish(project, channel, output):
     head = captured("source", ["git", "rev-parse", "HEAD"], work, cwd=ROOT).read_text().strip()
     require(head == data["commit"], "Checkout differs from inspected source")
     image_id = normalize_image_id(captured("image-id", ["podman", "image", "inspect", "--format", "{{.Id}}", record["image_id"]],
-                                          work).read_text().strip())
+                                          work, home=private / "home").read_text().strip())
     require(image_id == record["image_id"], "Local image differs from inspected image")
     destinations, manifest_digest = [], None
     try:
         captured("login", ["podman", "login", "--authfile", str(work / "auth.json"), "--username", username,
-                           "--password-stdin", registry], work, input=(password + "\n").encode(), timeout=120)
+                           "--password-stdin", registry], work, input=(password + "\n").encode(), timeout=120,
+                 home=private / "home")
         tags = [data["tag"]] if channel == "devel" else [data["tag"], data["commit"]]
         for index, tag in enumerate(tags):
             destination = f"{registry}/{namespace}/{project}:{tag}"
             digestfile = work / f"digest-{index}"
             captured("push-" + str(index), ["podman", "push", "--authfile", str(work / "auth.json"),
-                "--digestfile", str(digestfile), image_id, "docker://" + destination], work)
+                "--digestfile", str(digestfile), image_id, "docker://" + destination], work, home=private / "home")
             current = digestfile.read_text().strip()
             require(re.fullmatch(r"sha256:[a-f0-9]{64}", current) and manifest_digest in (None, current),
                     "Registry digest is invalid or differs across tags")

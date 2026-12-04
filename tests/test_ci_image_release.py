@@ -121,6 +121,10 @@ class ReleaseTests(unittest.TestCase):
                  if stage.startswith('resolve-tag-') or stage == 'pull-digest']
         self.assertEqual(pulls, [(tags[0], 'resolve-store'), (tags[1], 'resolve-store'),
                                  (release.DESTINATION + '@' + DIGEST, 'pull-store')])
+        publisher_calls = [(stage, kwargs) for stage, _, private, kwargs in self.calls
+                           if private == self.build / 'private/publication' and stage != 'source']
+        self.assertEqual([stage for stage, _ in publisher_calls], ['image-id', 'login', 'push-0', 'push-1'])
+        self.assertTrue(all(kwargs.get('home') == self.build / 'private/home' for _, kwargs in publisher_calls))
         for name in ('resolve-store', 'pull-store'):
             wrapper = (self.output / 'private' / name / 'bin/podman').read_text()
             self.assertIn('--root', wrapper)
