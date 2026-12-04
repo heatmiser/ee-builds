@@ -7,6 +7,7 @@ import bz2
 from datetime import datetime
 import gzip
 import hashlib
+import io
 import json
 import lzma
 import os
@@ -39,7 +40,34 @@ class PublicError(ValueError):
 
 
 class CapturedFailure(PublicError):
-    """Captured tool failure with a fixed public diagnostic."""
+    """Captured tool failure; metadata is revalidated before public use."""
+
+    def __init__(self, message, *, operation="unknown", category="command-failed", exit_status=None):
+        super().__init__(message)
+        self.operation = operation
+        self.category = category
+        self.exit_status = ci_secrets.safe_exit_status(exit_status)
+
+
+def failure_category(private, stage):
+    """Classify bounded private bytes only after checking every supplied value."""
+    try:
+        streams = []
+        forbidden = variants()
+        for suffix in ("stdout", "stderr"):
+            path = private / (stage + "." + suffix)
+            require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 4 * 1024**2,
+                    "Unsafe diagnostic stream")
+            # Classify the exact bytes checked, without a second pathname read.
+            with path.open("rb") as stream:
+                content = stream.read(4 * 1024**2 + 1)
+            require(len(content) <= 4 * 1024**2, "Oversized diagnostic stream")
+            checked = io.BytesIO(content)
+            inspect_known(checked, forbidden)
+            streams.append(checked)
+        return ci_secrets.command_category(streams)
+    except Exception:
+        return "protection-denied"
 
 
 def require(condition, message):
@@ -73,10 +101,14 @@ def captured(stage, argv, private, *, cwd=None, input=None, timeout=3600):
         try:
             result = subprocess.run(argv, cwd=cwd, input=input, stdout=out, stderr=err,
                                     env=child_env(private), timeout=timeout, check=False)
-        except (OSError, subprocess.SubprocessError):
-            raise CapturedFailure(stage + " could not complete; raw diagnostics retained privately") from None
+        except (OSError, subprocess.SubprocessError) as error:
+            category = ("command-timeout" if isinstance(error, subprocess.TimeoutExpired) else
+                        "command-unavailable" if isinstance(error, FileNotFoundError) else "command-start-failed")
+            raise CapturedFailure(stage + " could not complete; raw diagnostics retained privately",
+                                  operation=stage, category=category) from None
     if result.returncode != 0:
-        raise CapturedFailure(stage + " failed; raw diagnostics retained privately")
+        raise CapturedFailure(stage + " failed; raw diagnostics retained privately", operation=stage,
+                              category=failure_category(private, stage), exit_status=result.returncode)
     return private / (stage + ".stdout")
 
 

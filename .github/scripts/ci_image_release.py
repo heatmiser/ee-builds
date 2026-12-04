@@ -18,6 +18,43 @@ from ci_registry_canary import store
 REPOSITORY = "heatmiser/ee-builds"
 PROJECT = "antigravity-ai-helpers"
 DESTINATION = "quay.io/s4v0/" + PROJECT
+PHASES = frozenset({"validation", "setup", "publication", "resolve-store", "tag-resolution",
+                    "pull-store", "digest-pull", "identity", "runtime", "layers", "diagnostics", "summary"})
+OPERATIONS = frozenset({"source", "image-id", "login", "push-0", "push-1", "store-graphroot",
+                        "store-runroot", "rootless", "resolve-tag-0", "resolve-tag-1", "tag-digests-0",
+                        "tag-digests-1", "pull-digest", "runtime-agy", "runtime-tools", "export"})
+REASONS = {
+    "Inspected image or public evidence changed; publication denied": "inspection-binding-changed",
+    "Known credential found; publication denied": "credential-detected",
+    "Registry digest is invalid or differs across tags": "push-digest-mismatch",
+    "Checkout differs from inspected source": "source-mismatch",
+    "Local image differs from inspected image": "local-image-mismatch",
+    "Unexpected Podman store": "store-mismatch",
+    "Rootless Podman required": "rootless-required",
+    "Remote tag digest differs from push evidence": "remote-digest-mismatch",
+    "Pulled image differs from built image": "pulled-image-mismatch",
+    "Pulled layer count differs from build": "layer-count-mismatch",
+    "Metadata file is missing, unsafe or oversized": "metadata-unavailable",
+}
+
+
+def failure_metadata(error, phase):
+    """No exception text, argv, paths or unchecked attributes cross this boundary."""
+    operation, category, status, reason = "unknown", "operation-failed", None, "unknown"
+    if type(error) is ci.CapturedFailure:
+        candidate = getattr(error, "operation", None)
+        if type(candidate) is str and candidate in OPERATIONS:
+            operation = candidate
+        candidate = getattr(error, "category", None)
+        if type(candidate) is str and candidate in ci_secrets.ERROR_CATEGORIES:
+            category = candidate
+        status = ci_secrets.safe_exit_status(getattr(error, "exit_status", None))
+    elif type(error) is ci.PublicError:
+        category = "protection-denied"
+        if len(error.args) == 1 and type(error.args[0]) is str:
+            reason = REASONS.get(error.args[0], "unknown")
+    return dict(phase=phase if type(phase) is str and phase in PHASES else "unknown",
+                operation=operation, category=category, exit_status=status, reason=reason)
 
 
 def selection(*, optional=False):
@@ -90,8 +127,11 @@ def scan_diagnostics(private, publication):
                     ci.inspect_known(stream, forbidden)
 
 
-def run(build_output, output):
+def run(build_output, output, *, diagnostic=None):
+    diagnostic = {} if diagnostic is None else diagnostic
+    diagnostic["phase"] = "validation"
     data, record = validate(build_output)
+    diagnostic["phase"] = "setup"
     private = ci.new_private(output)
     publication = build_output / "private/publication"
     try:
@@ -101,6 +141,7 @@ def run(build_output, output):
             "source_commit": data["commit"], "run_id": data["run_id"],
             "run_attempt": data["run_attempt"], "tags": tags,
             "failure_may_leave_tags_live": True}) + "\n")
+        diagnostic["phase"] = "publication"
         published = ci.publish(PROJECT, "production", build_output)
         ci.require(published.get("tags") == tags
                    and isinstance(published.get("digest"), str)
@@ -108,9 +149,11 @@ def run(build_output, output):
                    "Unexpected release publication evidence")
         reference = DESTINATION + "@" + published["digest"]
         identity = record["image_id"]
+        diagnostic["phase"] = "resolve-store"
         with store(private, "resolve-store") as resolve:
             try:
                 login(resolve)
+                diagnostic["phase"] = "tag-resolution"
                 for index, tag in enumerate(tags):
                     ci.captured("resolve-tag-" + str(index),
                                 ["podman", "pull", "--authfile", str(resolve / "auth.json"), tag], resolve)
@@ -121,15 +164,20 @@ def run(build_output, output):
                                "Remote tag digest differs from push evidence")
             finally:
                 (resolve / "auth.json").unlink(missing_ok=True)
+        diagnostic["phase"] = "pull-store"
         with store(private, "pull-store") as pulled:
             try:
                 login(pulled)
+                diagnostic["phase"] = "digest-pull"
                 ci.captured("pull-digest", ["podman", "pull", "--authfile", str(pulled / "auth.json"),
                                             reference], pulled)
+                diagnostic["phase"] = "identity"
                 observed = ci.captured("image-id", ["podman", "image", "inspect", "--format", "{{.Id}}",
                                                      reference], pulled).read_text().strip()
                 ci.require(ci.normalize_image_id(observed) == identity, "Pulled image differs from built image")
+                diagnostic["phase"] = "runtime"
                 runtime(identity, pulled)
+                diagnostic["phase"] = "layers"
                 oci = pulled / "oci"
                 ci.captured("export", ["podman", "save", "--format", "oci-dir", "--uncompressed",
                                        "--output", str(oci), identity], pulled)
@@ -137,7 +185,9 @@ def run(build_output, output):
                 ci.require(layers == record["image_layers"], "Pulled layer count differs from build")
             finally:
                 (pulled / "auth.json").unlink(missing_ok=True)
+        diagnostic["phase"] = "diagnostics"
         scan_diagnostics(private, publication)
+        diagnostic["phase"] = "summary"
         summary = dict(schema_version=1, status="PASS", environment="deploy", project=PROJECT,
                        source_commit=data["commit"], run_id=data["run_id"], run_attempt=data["run_attempt"],
                        tags=tags, reference=reference, image_id=identity, image_layers=layers,
@@ -166,6 +216,7 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
+    diagnostic = {"phase": "validation"}
     try:
         if args.check_request:
             ci.require(args.build_output is None and args.output is None, "Invalid request-check arguments")
@@ -173,10 +224,17 @@ def main():
             print("Image publication request checked")
         else:
             ci.require(args.build_output is not None and args.output is not None, "Release paths required")
-            run(args.build_output, args.output)
+            run(args.build_output, args.output, diagnostic=diagnostic)
             print("Antigravity release verified; checked digest summary retained")
-    except Exception:
-        print("Antigravity release incomplete; publication may have occurred; raw details suppressed", file=sys.stderr)
+    except Exception as error:
+        message = "Antigravity release incomplete; publication may have occurred; raw details suppressed"
+        try:
+            detail = json.dumps(failure_metadata(error, diagnostic.get("phase")), sort_keys=True)
+            ci_secrets.inspect_bytes(detail)
+            message += "; " + detail
+        except Exception:
+            pass
+        print(message, file=sys.stderr)
         return 1
     return 0
 

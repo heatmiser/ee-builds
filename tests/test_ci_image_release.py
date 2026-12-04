@@ -326,6 +326,48 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn(PASSWORD, error.getvalue())
         self.assertIn('publication may have occurred', error.getvalue())
 
+    def test_failure_metadata_is_revalidated_and_never_formats_arbitrary_values(self):
+        error = release.ci.CapturedFailure(PASSWORD, operation="push-0",
+                                          category="authentication-rejected", exit_status=125)
+        self.assertEqual(release.failure_metadata(error, "publication"), {
+            "phase": "publication", "operation": "push-0", "category": "authentication-rejected",
+            "exit_status": 125, "reason": "unknown"})
+        for value in (PASSWORD, [], {}, True):
+            error.operation = error.category = error.exit_status = value
+            result = release.failure_metadata(error, value)
+            self.assertEqual(result, dict(phase="unknown", operation="unknown", category="operation-failed",
+                                          exit_status=None, reason="unknown"))
+        self.assertEqual(release.failure_metadata(release.ci.PublicError(
+            "Inspected image or public evidence changed; publication denied"), "publication")["reason"],
+            "inspection-binding-changed")
+        self.assertNotIn(PASSWORD, json.dumps(release.failure_metadata(RuntimeError(PASSWORD), "runtime")))
+
+    def test_live_control_flow_identifies_failure_phase_and_suppresses_poisoned_details(self):
+        self.mismatch_stage = "tag-digests-0"
+        diagnostic = {}
+        with self.assertRaises(release.ci.PublicError) as caught:
+            release.run(self.build, self.output, diagnostic=diagnostic)
+        self.assertEqual(diagnostic["phase"], "tag-resolution")
+        self.assertEqual(release.failure_metadata(caught.exception, diagnostic["phase"])["reason"],
+                         "remote-digest-mismatch")
+        error = io.StringIO()
+        with patch.object(sys, "argv", ["release", "--build-output", str(self.build), "--output", str(self.output)]), \
+             patch.object(release, "run", side_effect=release.ci.CapturedFailure(
+                 PASSWORD, operation="push-0", category="authentication-rejected", exit_status=125)), \
+             contextlib.redirect_stderr(error):
+            self.assertEqual(release.main(), 1)
+        self.assertIn('"operation": "push-0"', error.getvalue())
+        self.assertNotIn(PASSWORD, error.getvalue())
+        # Even allowlisted metadata is withheld when it matches a supplied secret.
+        error = io.StringIO()
+        with patch.dict(os.environ, CI_SECRET_GITHUB_TOKEN="authentication-rejected"), \
+             patch.object(sys, "argv", ["release", "--build-output", str(self.build), "--output", str(self.output)]), \
+             patch.object(release, "run", side_effect=release.ci.CapturedFailure(
+                 PASSWORD, operation="push-0", category="authentication-rejected", exit_status=125)), \
+             contextlib.redirect_stderr(error):
+            self.assertEqual(release.main(), 1)
+        self.assertNotIn("authentication-rejected", error.getvalue())
+
     def test_early_cli_validation_never_calls_publisher(self):
         with patch.object(sys, 'argv', ['release', '--check-request']), \
              patch.object(release.ci, 'publish') as publish, contextlib.redirect_stdout(io.StringIO()):

@@ -2,6 +2,7 @@
 
 import contextlib
 import bz2
+import base64
 import gzip
 import hashlib
 import importlib.util
@@ -411,6 +412,40 @@ class PublicationTests(unittest.TestCase):
             CI.captured("build", ["synthetic-build"], private)
         self.assertNotIn(SECRET, str(caught.exception) + stdout.getvalue() + stderr.getvalue())
         self.assertEqual((private / "build.stderr").read_text(), SECRET)
+
+    def test_failed_command_classification_checks_credentials_before_hints(self):
+        for label, content, expected in (
+            ("auth", b"unauthorized: authentication required", "authentication-rejected"),
+            ("disk", b"no space left on device", "storage-exhausted"),
+            ("secret", SECRET.encode() + b" unauthorized", "protection-denied"),
+            ("encoded", base64.b64encode(SECRET.encode()) + b" unauthorized", "protection-denied"),
+            ("large", b"x" * (4 * 1024**2 + 1), "protection-denied"),
+        ):
+            with self.subTest(label=label):
+                private = CI.new_private(self.work / ("classify-" + label))
+                def run(argv, **kwargs):
+                    kwargs["stderr"].write(content)
+                    return subprocess.CompletedProcess(argv, 125)
+                with patch.dict(os.environ, CI_SECRET_CANARY=SECRET), \
+                        patch.object(CI.subprocess, "run", side_effect=run), self.assertRaises(CI.CapturedFailure) as caught:
+                    CI.captured("push-0", ["synthetic-tool"], private)
+                self.assertEqual(caught.exception.category, expected)
+                self.assertEqual(caught.exception.operation, "push-0")
+                self.assertEqual(caught.exception.exit_status, 125)
+                self.assertNotIn(SECRET, str(caught.exception))
+
+    def test_failed_command_start_and_timeout_have_fixed_categories(self):
+        for index, (error, category) in enumerate((
+            (FileNotFoundError(SECRET), "command-unavailable"),
+            (subprocess.TimeoutExpired(SECRET, 1), "command-timeout"),
+            (OSError(SECRET), "command-start-failed"),
+        )):
+            private = CI.new_private(self.work / ("start-" + str(index)))
+            with patch.object(CI.subprocess, "run", side_effect=error), self.assertRaises(CI.CapturedFailure) as caught:
+                CI.captured("login", ["synthetic-tool"], private)
+            self.assertEqual(caught.exception.category, category)
+            self.assertIsNone(caught.exception.exit_status)
+            self.assertNotIn(SECRET, str(caught.exception))
 
     def test_tampered_evidence_prevents_login_and_push(self):
         _, output, _, _ = self.build()
