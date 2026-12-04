@@ -1,0 +1,356 @@
+"""Offline Antigravity release contracts; registry and engine commands are mocked."""
+import base64
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / '.github/scripts'))
+import ci_image_release as release
+from test_ci_publication import oci_fixture
+
+COMMIT = 'a' * 40
+DIGEST = 'sha256:' + 'd' * 64
+PASSWORD = 'synthetic-release-password:/+$42'
+TOKEN = 'synthetic-release-job-token:/+$42'
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+        self.event = self.work / 'event.json'
+        self.event_data = {'repository': {'full_name': release.REPOSITORY}, 'inputs': {
+            'publish_image': 'true', 'image_name': release.PROJECT}}
+        self.write_event()
+        self.environment = dict(PATH='/usr/bin:/bin', RUNNER_TEMP=str(self.work),
+            GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_EVENT_PATH=str(self.event),
+            GITHUB_REF='refs/heads/main', GITHUB_REPOSITORY=release.REPOSITORY, GITHUB_SHA=COMMIT,
+            GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2', CI_SECRET_QUAY_USERNAME='s4v0',
+            CI_SECRET_QUAY_PASSWORD=PASSWORD, CI_SECRET_GITHUB_TOKEN=TOKEN,
+            REGISTRY_USERNAME='s4v0', REGISTRY_PASSWORD=PASSWORD)
+        environment = patch.dict(os.environ, self.environment, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.fixture = self.work / 'fixture'
+        self.identity = oci_fixture(self.fixture)
+        self.build = self.work / ('plain-image-' + release.PROJECT)
+        self.output = self.work / 'release'
+        self.calls = []
+        self.failure_stage = self.leak_stage = self.mismatch_stage = None
+        engine = patch.object(release.ci, 'captured', side_effect=self.captured)
+        engine.start()
+        self.addCleanup(engine.stop)
+        with patch.object(release.ci.ci_report, 'generate', return_value=0):
+            self.record = release.ci.build(release.PROJECT, 'production', self.build)
+        self.calls.clear()
+        which = patch('ci_registry_canary.shutil.which', return_value='/usr/bin/podman')
+        which.start()
+        self.addCleanup(which.stop)
+
+    def write_event(self):
+        self.event.write_text(json.dumps(self.event_data))
+
+    def captured(self, stage, argv, private, **kwargs):
+        self.calls.append((stage, argv, private, kwargs))
+        if stage == self.failure_stage:
+            raise RuntimeError(PASSWORD)
+        value = ''
+        if stage == 'source':
+            value = COMMIT
+        elif stage == 'image-id':
+            value = self.identity
+        elif stage.startswith('store-'):
+            value = str(private / ('graph' if stage.endswith('graphroot') else 'run'))
+        elif stage == 'rootless':
+            value = 'true'
+        elif stage.startswith('tag-digests-'):
+            value = json.dumps([release.DESTINATION + '@' + DIGEST])
+        if stage == self.mismatch_stage:
+            value = ('sha256:' + 'f' * 64 if stage == 'image-id'
+                     else json.dumps([release.DESTINATION + '@sha256:' + 'f' * 64]))
+        path = private / (stage + '.stdout')
+        path.write_text(value)
+        (private / (stage + '.stderr')).write_bytes(
+            base64.b64encode(TOKEN.encode()) if stage == self.leak_stage else b'')
+        if stage == 'login':
+            (private / 'auth.json').write_text(PASSWORD)
+        if stage.startswith('push-'):
+            Path(argv[argv.index('--digestfile') + 1]).write_text(DIGEST)
+        if stage == 'export':
+            shutil.copytree(self.fixture, Path(argv[argv.index('--output') + 1]))
+        return path
+
+    def execute(self):
+        release.run(self.build, self.output)
+
+    def assert_unpublished(self):
+        self.assertFalse(any(stage.startswith('push-') for stage, *_ in self.calls))
+
+    def assert_failed_cleanly(self):
+        self.assertFalse((self.output / 'public').exists())
+        for directory in (self.output / 'private', self.output / 'private/resolve-store',
+                          self.output / 'private/pull-store', self.build / 'private/publication'):
+            self.assertFalse((directory / 'auth.json').exists())
+
+    def rebind_receipt(self):
+        public = self.build / 'public'
+        (public / 'receipt.json').write_text(json.dumps(self.record))
+        path = self.build / 'private/inspection.json'
+        state = json.loads(path.read_text())
+        state['public'] = release.ci.tree_digest(public)
+        path.write_text(json.dumps(state))
+
+    def test_release_uses_real_publisher_and_two_fresh_stores(self):
+        self.execute()
+        pushes = [argv for stage, argv, *_ in self.calls if stage.startswith('push-')]
+        tags = [release.DESTINATION + ':latest', release.DESTINATION + ':' + COMMIT]
+        self.assertEqual([a[-1] for a in pushes], ['docker://' + t for t in tags])
+        self.assertTrue(all(a[-2] == self.identity for a in pushes))
+        pulls = [(argv[-1], private.name) for stage, argv, private, _ in self.calls
+                 if stage.startswith('resolve-tag-') or stage == 'pull-digest']
+        self.assertEqual(pulls, [(tags[0], 'resolve-store'), (tags[1], 'resolve-store'),
+                                 (release.DESTINATION + '@' + DIGEST, 'pull-store')])
+        for name in ('resolve-store', 'pull-store'):
+            wrapper = (self.output / 'private' / name / 'bin/podman').read_text()
+            self.assertIn('--root', wrapper)
+            self.assertIn(str(self.output / 'private' / name / 'graph'), wrapper)
+        self.assertEqual(os.environ['PATH'], self.environment['PATH'])
+        public = self.output / 'public'
+        self.assertEqual({p.name for p in public.iterdir()}, {'SUMMARY.json', 'SHA256SUMS'})
+        summary = json.loads((public / 'SUMMARY.json').read_text())
+        self.assertEqual((summary['status'], summary['source_commit'], summary['run_id'], summary['run_attempt']),
+                         ('PASS', COMMIT, '123', '2'))
+        self.assertEqual((summary['tags'], summary['reference'], summary['image_layers']),
+                         (tags, release.DESTINATION + '@' + DIGEST, 1))
+        self.assertEqual((public / 'SHA256SUMS').read_text(),
+                         release.ci.digest(public / 'SUMMARY.json') + '  SUMMARY.json\n')
+        for directory in (self.output / 'private', self.output / 'private/resolve-store',
+                          self.output / 'private/pull-store', self.build / 'private/publication'):
+            self.assertFalse((directory / 'auth.json').exists())
+
+    def test_wrong_event_ref_repo_identity_rejected_before_publication(self):
+        for key, value in (('GITHUB_EVENT_NAME', 'push'), ('GITHUB_REF', 'refs/heads/devel'),
+                           ('GITHUB_REPOSITORY', 'other/ee-builds'), ('GITHUB_SHA', 'bad'),
+                           ('GITHUB_RUN_ID', '0'), ('GITHUB_RUN_ATTEMPT', 'bad')):
+            with self.subTest(key=key), patch.dict(os.environ, {key: value}), self.assertRaises(Exception):
+                self.execute()
+        self.assert_unpublished()
+        self.assertFalse(self.output.exists())
+
+    def test_event_repository_mismatch_rejected(self):
+        self.event_data['repository']['full_name'] = 'other/ee-builds'
+        self.write_event()
+        with self.assertRaises(Exception):
+            self.execute()
+        self.assert_unpublished()
+
+    def test_other_images_all_and_false_opt_in_rejected(self):
+        for selected in ('all', *[p for p in release.ci.IMAGES if p != release.PROJECT]):
+            self.event_data['inputs']['image_name'] = selected
+            self.write_event()
+            with self.subTest(selected=selected), self.assertRaises(Exception):
+                release.selection(optional=True)
+        self.event_data['inputs'] = {'publish_image': 'false', 'image_name': release.PROJECT}
+        self.write_event()
+        self.assertIsNone(release.selection(optional=True))
+        with self.assertRaises(Exception):
+            self.execute()
+        self.assert_unpublished()
+
+    def test_default_push_and_manual_build_only_pass_early_gate_without_secrets(self):
+        self.event_data['inputs'] = {}
+        self.write_event()
+        for event in ('push', 'workflow_dispatch'):
+            with patch.dict(os.environ, {'GITHUB_EVENT_NAME': event, 'CI_SECRET_QUAY_PASSWORD': ''}):
+                self.assertIsNone(release.selection(optional=True))
+        self.assert_unpublished()
+
+    def test_malformed_opt_in_is_not_truthy(self):
+        for value in (True, 1, 'TRUE', 'yes', None):
+            self.event_data['inputs']['publish_image'] = value
+            self.write_event()
+            with self.subTest(value=value), self.assertRaises(Exception):
+                release.selection(optional=True)
+
+    def test_missing_credentials_wrong_namespace_and_alias_mismatch_block(self):
+        for key, value in (('CI_SECRET_GITHUB_TOKEN', ''), ('CI_SECRET_QUAY_PASSWORD', ''),
+                           ('CI_SECRET_QUAY_USERNAME', 'other'), ('REGISTRY_PASSWORD', 'different'),
+                           ('REGISTRY_USERNAME', 'other')):
+            with self.subTest(key=key), patch.dict(os.environ, {key: value}), self.assertRaises(Exception):
+                self.execute()
+        self.assert_unpublished()
+
+    def test_other_build_path_and_receipt_source_rejected(self):
+        with self.assertRaises(Exception):
+            release.run(self.work / 'other', self.output)
+        self.record['source_commit'] = 'f' * 40
+        self.rebind_receipt()
+        with self.assertRaises(Exception):
+            self.execute()
+        self.assert_unpublished()
+
+    def test_tampered_inspection_blocks_real_publisher_before_login(self):
+        (self.build / 'private/payloads/extra').write_text('changed')
+        with self.assertRaisesRegex(Exception, 'changed'):
+            self.execute()
+        self.assert_unpublished()
+        self.assertFalse(any(stage == 'login' for stage, *_ in self.calls))
+        self.assert_failed_cleanly()
+
+    def test_source_checkout_mismatch_blocks_push(self):
+        original = self.captured
+        def mismatch(stage, argv, private, **kwargs):
+            path = original(stage, argv, private, **kwargs)
+            if stage == 'source':
+                path.write_text('f' * 40)
+            return path
+        with patch.object(release.ci, 'captured', side_effect=mismatch), self.assertRaises(Exception):
+            self.execute()
+        self.assert_unpublished()
+        self.assert_failed_cleanly()
+
+    def test_each_remote_tag_mismatch_blocks_digest_pull(self):
+        for index in range(2):
+            with self.subTest(tag=index):
+                self.mismatch_stage = 'tag-digests-' + str(index)
+                with self.assertRaisesRegex(Exception, 'Remote tag digest'):
+                    self.execute()
+                self.assertFalse(any(stage == 'pull-digest' for stage, *_ in self.calls))
+                self.assert_failed_cleanly()
+                self.output = self.work / ('next-' + str(index))
+                shutil.rmtree(self.build / 'private/publication')
+                self.calls.clear()
+
+    def test_pulled_config_mismatch_blocks_runtime(self):
+        original = self.captured
+        def mismatch(stage, argv, private, **kwargs):
+            path = original(stage, argv, private, **kwargs)
+            if stage == 'image-id' and private.name == 'pull-store':
+                path.write_text('sha256:' + 'f' * 64)
+            return path
+        with patch.object(release.ci, 'captured', side_effect=mismatch), self.assertRaisesRegex(Exception, 'Pulled image'):
+            self.execute()
+        self.assertFalse(any(stage.startswith('runtime-') for stage, *_ in self.calls))
+        self.assert_failed_cleanly()
+
+    def test_layer_count_mismatch_blocks_summary(self):
+        self.record['image_layers'] = 2
+        self.rebind_receipt()
+        with self.assertRaisesRegex(Exception, 'layer count'):
+            self.execute()
+        self.assert_failed_cleanly()
+
+    def test_runtime_uses_digest_identity_no_network_and_headless_flags(self):
+        self.execute()
+        commands = [argv for stage, argv, *_ in self.calls if stage.startswith('runtime-')]
+        self.assertEqual(len(commands), 2)
+        for argv in commands:
+            for required in (self.identity, '--network=none', '--pull=never',
+                             'AGY_HEADLESS=1', 'AGY_TRUST_WORKSPACE=true'):
+                self.assertIn(required, argv)
+        self.assertEqual(commands[0][-4:], ['--entrypoint', 'agy', self.identity, '--version'])
+        self.assertEqual(commands[1][-1], release.ci.ci_report.TOOL_CHECK)
+
+    def test_partial_second_push_failure_retains_first_push_evidence(self):
+        self.failure_stage = 'push-1'
+        with self.assertRaises(RuntimeError):
+            self.execute()
+        published = json.loads((self.build / 'private/publication/published.json').read_text())
+        self.assertEqual(published['tags'], [release.DESTINATION + ':latest'])
+        self.assertTrue((self.output / 'private/intent.json').is_file())
+        self.assert_failed_cleanly()
+
+    def test_runtime_pull_and_login_failures_clean_auth_and_restore_path(self):
+        for stage in ('pull-digest', 'runtime-agy', 'runtime-tools', 'login'):
+            with self.subTest(stage=stage):
+                self.failure_stage = stage
+                with self.assertRaises(RuntimeError):
+                    self.execute()
+                self.assert_failed_cleanly()
+                self.assertEqual(os.environ['PATH'], self.environment['PATH'])
+                self.output = self.work / ('failed-' + stage)
+                shutil.rmtree(self.build / 'private/publication')
+
+    def test_all_layer_inspection_failure_blocks_summary(self):
+        with patch.object(release.ci, 'inspect_oci', side_effect=ValueError(TOKEN)), self.assertRaises(ValueError):
+            self.execute()
+        self.assert_failed_cleanly()
+
+    def test_encoded_credential_in_publisher_or_pull_diagnostics_blocks_summary(self):
+        for stage in ('push-0', 'pull-digest'):
+            self.leak_stage = stage
+            with self.subTest(stage=stage), self.assertRaisesRegex(Exception, 'Known credential'):
+                self.execute()
+            self.assert_failed_cleanly()
+            self.output = self.work / ('leaked-' + stage)
+            shutil.rmtree(self.build / 'private/publication')
+
+    def test_secret_in_public_metadata_is_rejected_before_public_directory(self):
+        # A short synthetic token embedded in an otherwise valid public digest
+        # must still fail the public-byte gate, even when no diagnostic contains it.
+        with patch.dict(os.environ, {'CI_SECRET_GITHUB_TOKEN': 'dddddddddddddddd'}), self.assertRaises(Exception):
+            self.execute()
+        self.assert_failed_cleanly()
+
+    def test_child_environment_never_forwards_registry_or_job_inputs(self):
+        env = release.ci.child_env(self.work)
+        self.assertFalse(any(k.startswith('CI_SECRET_') for k in env))
+        self.assertNotIn('REGISTRY_PASSWORD', env)
+        self.assertNotIn('GITHUB_TOKEN', env)
+        self.assertEqual(set(k for k in os.environ if k.startswith('CI_SECRET_')),
+                         {'CI_SECRET_QUAY_USERNAME', 'CI_SECRET_QUAY_PASSWORD', 'CI_SECRET_GITHUB_TOKEN'})
+        self.execute()
+        for stage, argv, _, kwargs in self.calls:
+            self.assertNotIn(PASSWORD, ' '.join(argv))
+            self.assertNotIn(TOKEN, ' '.join(argv))
+            if stage == 'login':
+                self.assertEqual(kwargs['input'], (PASSWORD + '\n').encode())
+                self.assertIn('--password-stdin', argv)
+
+    def test_cli_suppresses_raw_errors_and_warns_possible_publication(self):
+        error = io.StringIO()
+        with patch.object(sys, 'argv', ['release', '--build-output', str(self.build), '--output', str(self.output)]), \
+             patch.object(release, 'run', side_effect=RuntimeError(PASSWORD)), contextlib.redirect_stderr(error):
+            self.assertEqual(release.main(), 1)
+        self.assertNotIn(PASSWORD, error.getvalue())
+        self.assertIn('publication may have occurred', error.getvalue())
+
+    def test_early_cli_validation_never_calls_publisher(self):
+        with patch.object(sys, 'argv', ['release', '--check-request']), \
+             patch.object(release.ci, 'publish') as publish, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(release.main(), 0)
+        publish.assert_not_called()
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_release_artifact_exact_paths_and_offline_path_filters(self):
+        workflow = yaml.load((ROOT / '.github/workflows/push-image-build.yml').read_text(), Loader=yaml.BaseLoader)
+        job = workflow['jobs']['build-image']
+        publisher = next(s for s in job['steps'] if s.get('id') == 'release')
+        self.assertEqual(publisher['timeout-minutes'], '30')
+        self.assertEqual(set(publisher['env']), {'CI_SECRET_GITHUB_TOKEN', 'CI_SECRET_QUAY_PASSWORD',
+                         'CI_SECRET_QUAY_USERNAME', 'IMAGE_PROJECT', 'REGISTRY_USERNAME', 'REGISTRY_PASSWORD'})
+        upload = next(s for s in job['steps'] if s.get('name') == 'Upload verified release identity')
+        self.assertEqual({p.rsplit('/', 1)[-1] for p in upload['with']['path'].splitlines()},
+                         {'SUMMARY.json', 'SHA256SUMS'})
+        self.assertIn("steps.release.outcome == 'success'", upload['if'])
+        self.assertNotIn('*', upload['with']['path'])
+        offline = yaml.load((ROOT / '.github/workflows/test-ocp-ee.yml').read_text(), Loader=yaml.BaseLoader)
+        paths = offline['on']['pull_request']['paths']
+        self.assertIn('.github/scripts/ci_image_release.py', paths)
+        self.assertIn('tests/test_ci_image_release.py', paths)
+
+
+if __name__ == '__main__':
+    unittest.main()

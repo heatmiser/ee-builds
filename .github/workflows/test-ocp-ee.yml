@@ -19,6 +19,8 @@ on:
       - "tests/test_ee_projects.py"
       - "tests/test_generate_ee_matrix.py"
       - ".github/scripts/ci_report.py"
+      - ".github/scripts/ci_image_release.py"
+      - "tests/test_ci_image_release.py"
       - ".github/scripts/ci_publication.py"
       - "tests/test_ci_publication.py"
       - ".github/ocp-ee-streams.json"
