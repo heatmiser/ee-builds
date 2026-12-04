@@ -209,6 +209,27 @@ class PublicationTests(unittest.TestCase):
                 self.assertTrue(all(argv[-2] == self.image_id for argv in pushes))
                 self.assertFalse((output / "private/publication/auth.json").exists())
 
+    def test_publication_preserves_build_home_without_sharing_authfile(self):
+        _, output, _, _ = self.build(channel="production")
+        observed = []
+        def capture(stage, argv, private, **kwargs):
+            if argv[0] == "podman":
+                env = CI.child_env(private, home=kwargs.get("home"))
+                observed.append((stage, env))
+                # Emulate the missing-image failure at the process boundary when
+                # a rootless publisher changes away from the build's HOME.
+                if env["HOME"] != str(output / "private/home"):
+                    raise CI.CapturedFailure("Image not in this store", operation=stage, exit_status=125)
+                self.assertEqual(env["REGISTRY_AUTH_FILE"], str(output / "private/publication/auth.json"))
+                self.assertNotIn("REGISTRY_PASSWORD", env)
+            return self.captured(stage, argv, private, **kwargs)
+        with patch.dict(os.environ, REGISTRY_USERNAME="robot", REGISTRY_PASSWORD=SECRET), \
+                patch.object(CI, "captured", side_effect=capture):
+            result = CI.publish("codex-ai-helpers", "production", output)
+        self.assertEqual([stage for stage, _ in observed], ["image-id", "login", "push-0", "push-1"])
+        self.assertEqual(len(result["tags"]), 2)
+        self.assertFalse((output / "private/publication/auth.json").exists())
+
     def test_malformed_or_different_inspection_id_prevents_login_and_push(self):
         invalid = ("sha256:" + "f" * 64, "f" * 64, "a" * 63, "sha512:" + "a" * 64,
                    "a" * 64 + "\n" + "b" * 64, SECRET)
