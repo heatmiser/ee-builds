@@ -18,6 +18,11 @@ on:
       - '.github/workflows/push-image-build.yml'
   workflow_dispatch:
     inputs:
+      publish_image:
+        description: Publish and verify Antigravity in Quay (manual main only)
+        required: false
+        type: boolean
+        default: false
       image_name:
         description: 'Plain-container project to build, or all five'
         required: true
@@ -49,6 +54,9 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Reject invalid publication requests before selecting builds
+        run: python3 .github/scripts/ci_image_release.py --check-request
+
       - name: Validate event and select images
         id: select
         run: |
@@ -60,6 +68,7 @@ jobs:
     if: ${{ needs.prepare-matrix.outputs.length != '0' }}
     runs-on: ubuntu-latest
     environment: deploy
+    timeout-minutes: 90
     strategy:
       matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
       fail-fast: false
@@ -111,8 +120,12 @@ jobs:
           if-no-files-found: error
 
       - name: Publish inspected image after hosted qualification
-        # Build execution is enabled. Publication remains separately held.
-        if: ${{ false }}
+        id: release
+        timeout-minutes: 30
+        if: >-
+          success() && github.event_name == 'workflow_dispatch' && inputs.publish_image &&
+          github.repository == 'heatmiser/ee-builds' && github.ref == 'refs/heads/main' &&
+          inputs.image_name == 'antigravity-ai-helpers' && matrix.image == 'antigravity-ai-helpers'
         env:
           CI_SECRET_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI_SECRET_QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
@@ -121,9 +134,32 @@ jobs:
           REGISTRY_USERNAME: ${{ secrets.QUAY_USERNAME }}
           REGISTRY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
         run: |
-          python3 .github/scripts/ci_publication.py publish \
-            --project "$IMAGE_PROJECT" --channel production \
-            --output "$RUNNER_TEMP/plain-image-$IMAGE_PROJECT"
+          python3 .github/scripts/ci_image_release.py \
+            --build-output "$RUNNER_TEMP/plain-image-$IMAGE_PROJECT" \
+            --output "$RUNNER_TEMP/image-release-$IMAGE_PROJECT"
+
+      - name: Check exact release files for credential values
+        id: release_secret_files
+        if: success() && steps.release.outcome == 'success'
+        env:
+          CI_SECRET_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_SECRET_QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+          CI_SECRET_QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+        run: |
+          python3 .github/scripts/ci_secrets.py files \
+            "${{ runner.temp }}/image-release-${{ matrix.image }}/public/SUMMARY.json" \
+            "${{ runner.temp }}/image-release-${{ matrix.image }}/public/SHA256SUMS"
+
+      - name: Upload verified release identity
+        if: success() && steps.release.outcome == 'success' && steps.release_secret_files.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-release-${{ matrix.image }}
+          path: |
+            ${{ runner.temp }}/image-release-${{ matrix.image }}/public/SUMMARY.json
+            ${{ runner.temp }}/image-release-${{ matrix.image }}/public/SHA256SUMS
+          retention-days: 30
+          if-no-files-found: error
 
       - name: Remove job registry authentication
         if: always()

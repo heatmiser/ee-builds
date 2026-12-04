@@ -610,7 +610,20 @@ class ImageSelectionTests(unittest.TestCase):
             self.assertEqual({p.rsplit("/", 1)[1] for p in paths}, CI.PUBLIC_FILES)
             self.assertTrue(all("/public/" in p and "*" not in p for p in paths))
             publish = next(s for s in job["steps"] if s["name"] == "Publish inspected image after hosted qualification")
-            self.assertEqual(publish["if"], "${{ false }}")
+            if filename == "pr-image-build.yml":
+                self.assertEqual(publish["if"], "${{ false }}")
+            else:
+                self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["publish_image"]["default"], "false")
+                for condition in ("success()", "github.event_name == 'workflow_dispatch'", "inputs.publish_image",
+                                  "github.repository == 'heatmiser/ee-builds'", "github.ref == 'refs/heads/main'",
+                                  "inputs.image_name == 'antigravity-ai-helpers'",
+                                  "matrix.image == 'antigravity-ai-helpers'"):
+                    self.assertIn(condition, publish["if"])
+                self.assertIn("ci_image_release.py", publish["run"])
+                self.assertEqual(job["environment"], "deploy")
+                early = workflow["jobs"]["prepare-matrix"]["steps"]
+                self.assertIn("ci_image_release.py --check-request", early[-2]["run"])
+                self.assertIn("ci_publication.py prepare", early[-1]["run"])
             self.assertTrue(all(s.get("with", {}).get("persist-credentials") == "false"
                                 for j in workflow["jobs"].values() for s in j["steps"]
                                 if s.get("uses", "").startswith("actions/checkout@")))

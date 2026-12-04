@@ -461,8 +461,23 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
                 self.assertNotIn("if", builds[0])
                 publishers = [step for step in worker["steps"]
                               if re.search(r"ci_publication\.py\s+publish\b", step.get("run", ""))]
-                self.assertEqual(len(publishers), 1)
-                self.assertEqual(publishers[0]["if"], "${{ false }}")
+                releases = [step for step in worker["steps"]
+                            if re.search(r"ci_image_release\.py\b", step.get("run", ""))]
+                if name == "pr-image-build.yml":
+                    self.assertEqual(len(publishers), 1)
+                    self.assertEqual(publishers[0]["if"], "${{ false }}")
+                    self.assertEqual(releases, [])
+                else:
+                    self.assertEqual(publishers, [])
+                    self.assertEqual(len(releases), 1)
+                    self.assertEqual(" ".join(releases[0]["if"].split()),
+                                     "success() && github.event_name == 'workflow_dispatch' && inputs.publish_image && "
+                                     "github.repository == 'heatmiser/ee-builds' && github.ref == 'refs/heads/main' && "
+                                     "inputs.image_name == 'antigravity-ai-helpers' && "
+                                     "matrix.image == 'antigravity-ai-helpers'")
+                    option = data["on"]["workflow_dispatch"]["inputs"]["publish_image"]
+                    self.assertEqual((option["type"], option["default"]), ("boolean", "false"))
+                    self.assertEqual(worker["environment"], "deploy")
 
 
 if __name__ == "__main__":
