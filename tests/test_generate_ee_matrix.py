@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import importlib.util
 import io
+import fnmatch
 import json
 import logging
 import os
@@ -11,6 +12,8 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,6 +65,35 @@ class EEMatrixTests(unittest.TestCase):
 
     def test_example_only_change_produces_an_empty_matrix(self):
         self.assertEqual(self.generate(["example-ee/execution-environment.yml"]), {"include": []})
+
+    def test_arbitrary_nested_build_input_selects_only_its_ee(self):
+        for filename in ('files/template.j2', 'scripts/configure.py', 'files/deleted.json'):
+            with self.subTest(filename=filename):
+                self.assertEqual(self.generate(['active-ee/' + filename]),
+                                 {'include': [{'ee': 'active-ee'}]})
+
+    def test_plain_image_and_shared_only_changes_do_not_select_ee_contexts(self):
+        # Shared changes run the offline contract suite; full EE qualification
+        # remains an explicit readiness step rather than silently enabling it.
+        for path in ('antigravity-ai-helpers/requirements.txt',
+                     'codex-ai-helpers/files/config.py', '.github/scripts/ee_build.py'):
+            self.assertEqual(self.generate([path]), {'include': []})
+
+    def test_workflow_filters_cover_catalog_contexts_and_exclude_plain_images(self):
+        catalog = json.loads((ROOT / '.github/ee-projects.json').read_text())['projects']
+        contexts = {name + '/**' for name in catalog if not name.startswith('dcm-ocp-ee-')}
+        for filename, event in (('pr-ee-build.yml', 'pull_request'), ('push-ee-build.yml', 'push')):
+            data = yaml.load((ROOT / '.github/workflows' / filename).read_text(), Loader=yaml.BaseLoader)
+            paths = data['on'][event]['paths']
+            self.assertEqual({p for p in paths if p.endswith('/**')}, contexts)
+            for image in ('antigravity-ai-helpers', 'codex-ai-helpers', 'gemini-ai-helpers',
+                          'opencode-ai-helpers', 'k8s-launch-kit'):
+                for suffix in ('requirements.txt', 'files/config.py', 'README.md'):
+                    with self.subTest(workflow=filename, image=image, suffix=suffix):
+                        self.assertFalse(any(fnmatch.fnmatchcase(image + '/' + suffix, p) for p in paths))
+            self.assertEqual(data['jobs']['build-ee']['strategy']['fail-fast'], 'false')
+        self.assertEqual(data['jobs']['build-ee']['concurrency'],
+                         {'group': 'ee-production-${{ matrix.ee }}', 'cancel-in-progress': 'false'})
 
     def test_explicit_reenable_changes_routing_without_moving_definition(self):
         data = json.loads(self.catalog.read_text())
