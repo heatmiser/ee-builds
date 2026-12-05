@@ -20,7 +20,7 @@ PROJECT = "antigravity-ai-helpers"
 DESTINATION = "quay.io/s4v0/" + PROJECT
 PHASES = frozenset({"validation", "setup", "publication", "resolve-store", "tag-resolution",
                     "pull-store", "digest-pull", "identity", "runtime", "layers", "diagnostics", "summary"})
-OPERATIONS = frozenset({"source", "image-id", "login", "push-0", "push-1", "store-graphroot",
+OPERATIONS = frozenset({"source", "release-head", "image-id", "login", "push-0", "push-1", "store-graphroot",
                         "store-runroot", "rootless", "resolve-tag-0", "resolve-tag-1", "tag-digests-0",
                         "tag-digests-1", "pull-digest", "runtime-agy", "runtime-tools", "export"})
 REASONS = {
@@ -32,6 +32,7 @@ REASONS = {
     "Unexpected Podman store": "store-mismatch",
     "Rootless Podman required": "rootless-required",
     "Remote tag digest differs from push evidence": "remote-digest-mismatch",
+    "Release source is no longer current main": "stale-source",
     "Pulled image differs from built image": "pulled-image-mismatch",
     "Pulled layer count differs from build": "layer-count-mismatch",
     "Metadata file is missing, unsafe or oversized": "metadata-unavailable",
@@ -59,17 +60,21 @@ def failure_metadata(error, phase):
 
 def selection(*, optional=False):
     event = ci.read_json(Path(os.environ.get("GITHUB_EVENT_PATH", "/nonexistent")))
+    name = os.environ.get("GITHUB_EVENT_NAME")
     inputs = event.get("inputs", {})
-    requested = inputs.get("publish_image", "false")
-    ci.require(requested in ("true", "false"), "Invalid publication input")
-    if optional and requested == "false":
-        return None
-    ci.require(requested == "true" and inputs.get("image_name") == PROJECT
-               and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-               and os.environ.get("GITHUB_REF") == "refs/heads/main"
+    if name == "workflow_dispatch":
+        requested = inputs.get("publish_image", "false")
+        ci.require(requested in ("true", "false"), "Invalid publication input")
+        if optional and requested == "false":
+            return None
+        ci.require(requested == "true" and inputs.get("image_name") == PROJECT,
+                   "Require explicit manual Antigravity release selection")
+    else:
+        ci.require(name == "push" and not inputs, "Require main push or explicit manual release")
+    ci.require(os.environ.get("GITHUB_REF") == "refs/heads/main"
                and os.environ.get("GITHUB_REPOSITORY") == REPOSITORY
                and event.get("repository", {}).get("full_name") == REPOSITORY,
-               "Require explicit manual main Antigravity release selection")
+               "Require main in the release repository")
     data = ci.context("production")
     data.update(run_id=os.environ["GITHUB_RUN_ID"], run_attempt=os.environ["GITHUB_RUN_ATTEMPT"])
     return data
@@ -142,6 +147,13 @@ def run(build_output, output, *, diagnostic=None):
             "run_attempt": data["run_attempt"], "tags": tags,
             "failure_may_leave_tags_live": True}) + "\n")
         diagnostic["phase"] = "publication"
+        # Concurrency serializes jobs, but reruns may arrive out of source order.
+        # Refuse a superseded source before login or either registry write.
+        current = ci.captured("release-head", ["git", "ls-remote",
+            "https://github.com/heatmiser/ee-builds.git", "refs/heads/main"], private,
+            timeout=120).read_text().strip()
+        ci.require(current == data["commit"] + "\trefs/heads/main",
+                   "Release source is no longer current main")
         published = ci.publish(PROJECT, "production", build_output)
         ci.require(published.get("tags") == tags
                    and isinstance(published.get("digest"), str)

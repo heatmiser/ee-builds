@@ -5,21 +5,27 @@ on:
   push:
     branches: [main]
     paths:
-      - '.github/scripts/ci_secrets.py'
-      - 'tests/test_ci_secrets.py'
-      - '**/Containerfile'
-      - '**/image.yaml'
-      - '**/*entrypoint.sh'
-      - '**/README.md'
-      - 'k8s-launch-kit/**'
       - '.github/scripts/ci_publication.py'
       - '.github/scripts/ci_report.py'
+      - '.github/scripts/ci_secrets.py'
+      - '.github/scripts/ci_image_release.py'
+      - '.github/scripts/ci_registry_canary.py'
+      - 'tests/test_ci_publication.py'
+      - 'tests/test_ci_report.py'
+      - 'tests/test_ci_secrets.py'
+      - 'tests/test_ci_image_release.py'
+      - 'tests/test_ci_registry_canary.py'
       - '.github/workflows/pr-image-build.yml'
       - '.github/workflows/push-image-build.yml'
+      - 'antigravity-ai-helpers/**'
+      - 'codex-ai-helpers/**'
+      - 'gemini-ai-helpers/**'
+      - 'opencode-ai-helpers/**'
+      - 'k8s-launch-kit/**'
   workflow_dispatch:
     inputs:
       publish_image:
-        description: Publish and verify Antigravity in Quay (manual main only)
+        description: Publish Antigravity on manual main runs (main pushes publish automatically)
         required: false
         type: boolean
         default: false
@@ -68,6 +74,10 @@ jobs:
     if: ${{ needs.prepare-matrix.outputs.length != '0' }}
     runs-on: ubuntu-latest
     environment: deploy
+    # Serialize builds and publication for this image only. Never interrupt a push.
+    concurrency:
+      group: plain-image-production-${{ matrix.image }}
+      cancel-in-progress: false
     timeout-minutes: 90
     strategy:
       matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
@@ -123,9 +133,11 @@ jobs:
         id: release
         timeout-minutes: 30
         if: >-
-          success() && github.event_name == 'workflow_dispatch' && inputs.publish_image &&
-          github.repository == 'heatmiser/ee-builds' && github.ref == 'refs/heads/main' &&
-          inputs.image_name == 'antigravity-ai-helpers' && matrix.image == 'antigravity-ai-helpers'
+          success() && github.repository == 'heatmiser/ee-builds' && github.ref == 'refs/heads/main' &&
+          matrix.image == 'antigravity-ai-helpers' &&
+          (github.event_name == 'push' ||
+           (github.event_name == 'workflow_dispatch' && inputs.publish_image &&
+            inputs.image_name == 'antigravity-ai-helpers'))
         env:
           CI_SECRET_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI_SECRET_QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}

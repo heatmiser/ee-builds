@@ -29,14 +29,24 @@ podman build \
 
 ## CI/CD
 
-Changes to this directory trigger build, runtime and supplied-credential checks.
-PR builds and main pushes do not publish images. The other plain-image and EE
-ordinary publishers remain held.
+Changes anywhere in this directory select only this image for build, runtime and
+supplied-credential checks. PR builds use the `test` environment and never publish.
+After merge, **Prod Image Build** uses `deploy` and automatically publishes
+Antigravity if all its build and inspection checks pass. Unrelated image jobs do
+not gate its publisher. Other plain-image and EE ordinary publishers remain held.
 
-To release Antigravity, manually dispatch **Prod Image Build** in
+Shared build/inspection code changes select all five plain images for regression
+coverage. Antigravity release-code changes select Antigravity; isolated-store
+helper changes select Antigravity and the Codex canary consumer. EE directories
+are handled by the separate EE workflows.
+
+A manual release remains available: dispatch **Prod Image Build** in
 `heatmiser/ee-builds` on `main`, select `image_name=antigravity-ai-helpers`, and set
-`publish_image=true`. The boolean defaults to false; selecting `all`, another
-image, another branch or another repository cannot enable publication.
+`publish_image=true`. Manual runs default to build-only; selecting `all` or another
+image cannot enable publication. Production jobs serialize per image without
+canceling an active publication. Before publishing, a live main-ref check rejects
+superseded source commits, including old reruns. Retry from current main if that
+check fails. Running publication is not canceled by a subsequent merge.
 
 The job uses the `deploy` environment's Quay username/password and the ephemeral
 GitHub job token for supplied-value checks. Red Hat, Automation Hub, private Git

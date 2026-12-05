@@ -631,6 +631,29 @@ class ImageSelectionTests(unittest.TestCase):
         self.assertEqual({p["image"] for p in selected}, set(CI.IMAGES))
         self.assertEqual(self.prepare("production", ["aws-ee/requirements.yml"])["matrix"], {"include": []})
 
+    def test_each_image_directory_routes_only_its_own_build_including_nested_inputs(self):
+        self.push()
+        for image in CI.IMAGES:
+            for suffix in ('Containerfile', 'files/new-config.json', 'lib/deleted.py', 'requirements.txt'):
+                with self.subTest(image=image, suffix=suffix):
+                    self.assertEqual(self.prepare("production", [image + "/" + suffix])["matrix"],
+                                     {"include": [{"image": image}]})
+
+    def test_release_and_store_changes_select_only_actual_consumers(self):
+        self.push()
+        for path in ('.github/scripts/ci_image_release.py', 'tests/test_ci_image_release.py'):
+            self.assertEqual(self.prepare("production", [path])["matrix"],
+                             {"include": [{"image": "antigravity-ai-helpers"}]})
+        for path in ('.github/scripts/ci_registry_canary.py', 'tests/test_ci_registry_canary.py'):
+            self.assertEqual(self.prepare("production", [path])["matrix"],
+                             {"include": [{"image": "antigravity-ai-helpers"}, {"image": "codex-ai-helpers"}]})
+
+    def test_ee_changes_do_not_select_any_plain_image(self):
+        self.push()
+        for path in ('dcm-base-ee/files/customize.sh', 'ocp-satellite-ee-4.22/requirements.yml',
+                     '.github/scripts/ee_build.py', '.github/workflows/generate_matrix.py'):
+            self.assertEqual(self.prepare("production", [path])["matrix"], {"include": []})
+
     def test_production_topic_branch_and_fork_pr_are_rejected(self):
         os.environ["GITHUB_REF"] = "refs/heads/topic"
         with self.assertRaisesRegex(CI.PublicError, "main"):
@@ -670,7 +693,7 @@ class ImageSelectionTests(unittest.TestCase):
                 self.assertEqual(publish["if"], "${{ false }}")
             else:
                 self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["publish_image"]["default"], "false")
-                for condition in ("success()", "github.event_name == 'workflow_dispatch'", "inputs.publish_image",
+                for condition in ("success()", "github.event_name == 'push'", "github.event_name == 'workflow_dispatch'", "inputs.publish_image",
                                   "github.repository == 'heatmiser/ee-builds'", "github.ref == 'refs/heads/main'",
                                   "inputs.image_name == 'antigravity-ai-helpers'",
                                   "matrix.image == 'antigravity-ai-helpers'"):
@@ -683,6 +706,29 @@ class ImageSelectionTests(unittest.TestCase):
             self.assertTrue(all(s.get("with", {}).get("persist-credentials") == "false"
                                 for j in workflow["jobs"].values() for s in j["steps"]
                                 if s.get("uses", "").startswith("actions/checkout@")))
+
+    def test_triggers_cover_inputs_without_selecting_ee_directories(self):
+        import fnmatch
+        for filename, event in (("pr-image-build.yml", "pull_request"), ("push-image-build.yml", "push")):
+            workflow = yaml.load((ROOT / ".github/workflows" / filename).read_text(), Loader=yaml.BaseLoader)
+            paths = workflow["on"][event]["paths"]
+            for image in CI.IMAGES:
+                self.assertIn(image + "/**", paths)
+            for path in (".github/scripts/ci_image_release.py", "tests/test_ci_image_release.py",
+                         ".github/scripts/ci_registry_canary.py", "tests/test_ci_publication.py"):
+                self.assertIn(path, paths)
+            for path in ("dcm-base-ee/Containerfile", "dcm-base-ee/requirements.txt",
+                         "ocp-satellite-ee-4.22/README.md"):
+                self.assertFalse(any(fnmatch.fnmatchcase(path, pattern) for pattern in paths))
+
+    def test_production_concurrency_serializes_only_the_selected_image(self):
+        workflow = yaml.load((ROOT / ".github/workflows/push-image-build.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertNotIn("concurrency", workflow)
+        job = workflow["jobs"]["build-image"]
+        self.assertEqual(job["concurrency"], {"group": "plain-image-production-${{ matrix.image }}",
+                                              "cancel-in-progress": "false"})
+        self.assertEqual(job["strategy"]["fail-fast"], "false")
+        self.assertEqual(job["needs"], "prepare-matrix")
 
     def test_canary_is_manual_codex_only_with_separate_write_job(self):
         workflow = yaml.load((ROOT / ".github/workflows/pr-image-build.yml").read_text(), Loader=yaml.BaseLoader)

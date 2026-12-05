@@ -68,6 +68,8 @@ class ReleaseTests(unittest.TestCase):
         value = ''
         if stage == 'source':
             value = COMMIT
+        elif stage == 'release-head':
+            value = COMMIT + '\trefs/heads/main'
         elif stage == 'image-id':
             value = self.identity
         elif stage.startswith('store-'):
@@ -144,7 +146,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse((directory / 'auth.json').exists())
 
     def test_wrong_event_ref_repo_identity_rejected_before_publication(self):
-        for key, value in (('GITHUB_EVENT_NAME', 'push'), ('GITHUB_REF', 'refs/heads/devel'),
+        for key, value in (('GITHUB_EVENT_NAME', 'pull_request'), ('GITHUB_REF', 'refs/heads/devel'),
                            ('GITHUB_REPOSITORY', 'other/ee-builds'), ('GITHUB_SHA', 'bad'),
                            ('GITHUB_RUN_ID', '0'), ('GITHUB_RUN_ATTEMPT', 'bad')):
             with self.subTest(key=key), patch.dict(os.environ, {key: value}), self.assertRaises(Exception):
@@ -172,12 +174,59 @@ class ReleaseTests(unittest.TestCase):
             self.execute()
         self.assert_unpublished()
 
-    def test_default_push_and_manual_build_only_pass_early_gate_without_secrets(self):
+    def push_event(self):
+        os.environ['GITHUB_EVENT_NAME'] = 'push'
+        self.event_data = {'repository': {'full_name': release.REPOSITORY},
+                           'before': 'b' * 40, 'after': COMMIT}
+        self.write_event()
+
+    def test_manual_build_only_passes_early_gate_without_secrets(self):
         self.event_data['inputs'] = {}
         self.write_event()
-        for event in ('push', 'workflow_dispatch'):
-            with patch.dict(os.environ, {'GITHUB_EVENT_NAME': event, 'CI_SECRET_QUAY_PASSWORD': ''}):
-                self.assertIsNone(release.selection(optional=True))
+        with patch.dict(os.environ, {'CI_SECRET_QUAY_PASSWORD': ''}):
+            self.assertIsNone(release.selection(optional=True))
+        self.assert_unpublished()
+
+    def test_main_push_selects_release_and_runs_all_verification(self):
+        self.push_event()
+        self.assertEqual(release.selection(optional=True)['commit'], COMMIT)
+        self.execute()
+        summary = json.loads((self.output / 'public/SUMMARY.json').read_text())
+        self.assertEqual(summary['status'], 'PASS')
+        self.assertEqual(len([s for s, *_ in self.calls if s.startswith('push-')]), 2)
+
+    def test_push_bad_after_repo_ref_and_injected_inputs_block(self):
+        self.push_event()
+        for key, value in (('after', 'c' * 40), ('inputs', {'publish_image': 'true'}),
+                           ('repository', {'full_name': 'other/ee-builds'})):
+            original = self.event_data.copy()
+            self.event_data[key] = value
+            self.write_event()
+            with self.subTest(key=key), self.assertRaises(Exception):
+                release.selection(optional=True)
+            self.event_data = original
+        self.write_event()
+        with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/topic'}), self.assertRaises(Exception):
+            release.selection(optional=True)
+        self.assert_unpublished()
+
+    def test_stale_or_unavailable_main_blocks_before_registry_login(self):
+        original = self.captured
+        for response in ('c' * 40 + '\trefs/heads/main', '', COMMIT + '\trefs/heads/other'):
+            def captured(stage, argv, private, **kwargs):
+                path = original(stage, argv, private, **kwargs)
+                if stage == 'release-head':
+                    path.write_text(response)
+                return path
+            with self.subTest(response=response), patch.object(release.ci, 'captured', side_effect=captured), \
+                    self.assertRaisesRegex(release.ci.PublicError, 'current main'):
+                self.execute()
+            self.assert_unpublished()
+            self.assertFalse(any(stage == 'login' for stage, *_ in self.calls))
+            shutil.rmtree(self.output)
+        self.failure_stage = 'release-head'
+        with self.assertRaises(RuntimeError):
+            self.execute()
         self.assert_unpublished()
 
     def test_malformed_opt_in_is_not_truthy(self):
