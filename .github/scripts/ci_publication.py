@@ -176,9 +176,19 @@ def prepare(channel, private):
         paths = captured("changed-paths", argv, private, cwd=ROOT).read_text().splitlines()
         shared = {".github/scripts/ci_publication.py", ".github/scripts/ci_report.py",
                   ".github/workflows/pr-image-build.yml", ".github/workflows/push-image-build.yml",
-                  ".github/scripts/ci_secrets.py", "tests/test_ci_secrets.py"}
-        images = list(IMAGES) if shared.intersection(paths) else sorted(
-            {name for name in IMAGES if any(p.startswith(name + "/") for p in paths)})
+                  ".github/scripts/ci_secrets.py", "tests/test_ci_secrets.py",
+                  "tests/test_ci_publication.py", "tests/test_ci_report.py"}
+        # The canary module supplies the isolated Podman store used by release.
+        scoped = {
+            ".github/scripts/ci_image_release.py": {"antigravity-ai-helpers"},
+            "tests/test_ci_image_release.py": {"antigravity-ai-helpers"},
+            ".github/scripts/ci_registry_canary.py": {"antigravity-ai-helpers", "codex-ai-helpers"},
+            "tests/test_ci_registry_canary.py": {"antigravity-ai-helpers", "codex-ai-helpers"},
+        }
+        affected = {name for name in IMAGES if any(p.startswith(name + "/") for p in paths)}
+        for path in paths:
+            affected.update(scoped.get(path, ()))
+        images = list(IMAGES) if shared.intersection(paths) else sorted(affected)
     for image in images:
         project_name(image)
     return {"matrix": {"include": [{"image": name} for name in images]}, "commit": head}
