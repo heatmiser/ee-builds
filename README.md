@@ -28,3 +28,22 @@ This project is based on the work of:
 - [@cloin](https://www.github.com/cloin) and the original [ee-builds](https://github.com/cloin/ee-builds) project. Thank you, Colin!
 - The Red Hat Ansible TMM [ee-builds](https://github.com/ansible-tmm/ee-builds) project.
 - [@ansiblejunky](https://www.github.com/@ansiblejunky) and the [Ansible Execution Environment](https://github.com/ansiblejunky/ansible-execution-environment) project.
+## CI build selection and publication
+
+Plain-container workflows select complete image directories independently. EE
+workflows select complete cataloged EE directories independently, including
+nested scripts, templates and other copied inputs. Changes to a plain image's
+`requirements.txt` do not trigger EE builds. Example-only EEs remain excluded by
+`.github/ee-projects.json`; adding a cataloged EE also requires updating the EE
+workflow path lists, enforced by the routing tests.
+
+Shared plain-image build/inspection changes select all five consumers. Shared EE
+tooling changes run offline regression tests; hosted EE readiness remains a
+separate, explicitly selected qualification step. The current Base-to-OpenShift
+chain and ordinary EE publishers remain held. `dcm-ocp-ee-*` definitions use the
+dedicated OpenShift workflows and their configured release selection.
+
+Matrix jobs use `fail-fast: false`. Production jobs serialize per image or EE,
+without canceling a running build/publication. Antigravity automatically publishes
+after a qualifying main push; see its [release contract](antigravity-ai-helpers/README.md#cicd).
+The other ordinary plain-image publishers remain held.
