@@ -81,7 +81,7 @@ RUN set -eu; \
       echo "${sha}  /usr/local/share/fonts/ubuntu-mono/${name}" | sha256sum -c -; \
     done; \
     fc-cache -fv; \
-    chmod -R a+rX /usr/local/share/fonts /var/cache/fontconfig
+    chmod -R a+rX /usr/local/share/fonts /usr/lib/fontconfig/cache
 
 # LibreOffice 26.8.3 (TDF official Linux x86_64 RPMs)
 ARG LIBREOFFICE_VERSION=26.8.3
