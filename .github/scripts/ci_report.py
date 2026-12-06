@@ -51,6 +51,9 @@ def generate(kind, local_image, reference, commit, output, run=None, *, network=
         require(len(cli) == 1)
         checks = [('cli-version', base + ['--entrypoint', cli[0], local_image, '--version']),
                   ('tool-spot-check', base + ['--entrypoint', 'sh', local_image, '-c', TOOL_CHECK])]
+        if image == 'antigravity-preso-helpers':
+            checks.append(('preso-smoke-check',
+                           base + ['--entrypoint', '/usr/local/bin/preso-smoke-check.sh', local_image]))
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     logs = output / 'private-logs'
     logs.mkdir(mode=0o700)

@@ -272,12 +272,16 @@ class PublicationTests(unittest.TestCase):
                     patch.object(CI.subprocess, "run", side_effect=run):
                 CI.build(image, "devel", output)
             prefix = ["podman", "run", "--rm", "--pull=never", "--network=none"]
-            if image == "antigravity-ai-helpers":
+            if image in ("antigravity-ai-helpers", "antigravity-preso-helpers"):
                 prefix += ["--env", "AGY_HEADLESS=1", "--env", "AGY_TRUST_WORKSPACE=true"]
             local = image + ":manual-123-1-" + COMMIT[:7]
-            self.assertEqual([argv for argv, _ in calls], [
+            expected_calls = [
                 prefix + ["--entrypoint", "example", local, "--version"],
-                prefix + ["--entrypoint", "sh", local, "-c", CI.ci_report.TOOL_CHECK]])
+                prefix + ["--entrypoint", "sh", local, "-c", CI.ci_report.TOOL_CHECK]]
+            if image == "antigravity-preso-helpers":
+                expected_calls.append(
+                    prefix + ["--entrypoint", "/usr/local/bin/preso-smoke-check.sh", local])
+            self.assertEqual([argv for argv, _ in calls], expected_calls)
 
     def test_l8k_image_identity_mismatch_prevents_public_artifact_creation(self):
         with patch.object(CI, "captured", side_effect=self.captured), \
