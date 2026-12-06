@@ -505,7 +505,8 @@ def build(project, channel, output):
         captured("build", ["bash", str(ROOT / project / "ci-build.sh"), str(private / "l8k"),
                             project, data["tag"], head], private, cwd=ROOT / project)
     else:
-        captured("build", ["podman", "build", "--tag", local, "--tag", project + ":" + head, "."],
+        captured("build", ["podman", "build", "--retry", "3", "--retry-delay", "2s",
+                           "--tag", local, "--tag", project + ":" + head, "."],
                  private, cwd=ROOT / project)
     image_id = normalize_image_id(captured("image-id", ["podman", "image", "inspect", "--format", "{{.Id}}", local],
                                           private).read_text().strip())
@@ -673,7 +674,14 @@ def main():
         return 0
     except Exception as error:
         # Never interpolate arbitrary tool, archive, JSON or network exception text.
-        detail = str(error) if isinstance(error, PublicError) else "Operation failed; raw content suppressed"
+        if isinstance(error, CapturedFailure):
+            op = error.operation if isinstance(error.operation, str) and re.fullmatch(r"[a-z0-9-]+", error.operation) else "unknown"
+            cat = error.category if isinstance(error.category, str) and re.fullmatch(r"[a-z0-9-]+", error.category) else "protection-denied"
+            code = ci_secrets.safe_exit_status(error.exit_status)
+            suffix = f"operation={op}; category={cat}" + (f"; exit-status={code}" if code is not None else "")
+            detail = f"{error}; {suffix}"
+        else:
+            detail = str(error) if isinstance(error, PublicError) else "Operation failed; raw content suppressed"
         print("ERROR: " + detail, file=sys.stderr)
         return 1
 
