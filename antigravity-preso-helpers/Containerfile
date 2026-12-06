@@ -53,7 +53,7 @@ RUN dnf install -y --setopt=install_weak_deps=False \
 ARG REDHAT_FONT_VERSION=5.0.0
 ARG REDHAT_FONT_SHA256=10ab96fdc90b20aaa70b66006f7c0b52c75c7c71d543486ef9acc2697a55d341
 RUN set -eu; \
-    curl -LsSf -o /tmp/redhat-font.tar.gz \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/redhat-font.tar.gz \
       "https://github.com/RedHatOfficial/RedHatFont/archive/refs/tags/${REDHAT_FONT_VERSION}.tar.gz"; \
     echo "${REDHAT_FONT_SHA256}  /tmp/redhat-font.tar.gz" | sha256sum -c -; \
     mkdir -p /tmp/redhat-font /usr/local/share/fonts/redhat; \
@@ -80,7 +80,7 @@ RUN set -eu; \
       "UbuntuMono-BoldItalic.ttf:${UBUNTU_MONO_BOLDITALIC_SHA256}"; do \
       name="${entry%%:*}"; \
       sha="${entry#*:}"; \
-      curl -LsSf -o "/usr/local/share/fonts/ubuntu-mono/${name}" "${base}/${name}"; \
+      curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o "/usr/local/share/fonts/ubuntu-mono/${name}" "${base}/${name}"; \
       echo "${sha}  /usr/local/share/fonts/ubuntu-mono/${name}" | sha256sum -c -; \
     done; \
     fc-cache -fv; \
@@ -90,7 +90,7 @@ RUN set -eu; \
 ARG LIBREOFFICE_VERSION=26.8.3
 ARG LIBREOFFICE_SHA256=432c9da50c588cbf69c9f18d20f7e86497cb2f54e478ee3dbfbd0cb74dfd8993
 RUN set -eu; \
-    curl -LsSf -o /tmp/libreoffice.tar.gz \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/libreoffice.tar.gz \
       "https://download.documentfoundation.org/libreoffice/stable/${LIBREOFFICE_VERSION}/rpm/x86_64/LibreOffice_${LIBREOFFICE_VERSION}_Linux_x86-64_rpm.tar.gz"; \
     echo "${LIBREOFFICE_SHA256}  /tmp/libreoffice.tar.gz" | sha256sum -c -; \
     mkdir -p /tmp/lo-extract; \
@@ -106,7 +106,7 @@ RUN set -eu; \
 ARG D2_VERSION=0.10.1
 ARG D2_SHA256_AMD64=4a1660ec19c85ff359e7345524f4707bd9884fd891daeea656f5ff8640956403
 RUN set -eu; \
-    curl -LsSf -o /tmp/d2.tar.gz \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/d2.tar.gz \
       "https://github.com/d2lang/d2/releases/download/v${D2_VERSION}/d2-v${D2_VERSION}-linux-amd64.tar.gz"; \
     echo "${D2_SHA256_AMD64}  /tmp/d2.tar.gz" | sha256sum -c -; \
     mkdir -p /tmp/d2-extract; \

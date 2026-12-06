@@ -1,4 +1,4 @@
-FROM registry.access.redhat.com/ubi10/ubi:10.2@sha256:23b987022b8e994dcd354e75b301e5d994508e2363dc77056733d81054d6d157
+FROM registry.access.redhat.com/ubi10/ubi:10.3@sha256:63cb75cb0df7775e722843be050ed2cbd8dd8871d15dfd759b8c5014a42f62f0
 
 RUN dnf install -y \
     nodejs \
@@ -24,7 +24,7 @@ RUN set -eu; \
       aarch64) expected="$SHELLCHECK_SHA256_AARCH64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -LsSf -o /tmp/shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${arch}.tar.xz"; \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${arch}.tar.xz"; \
     echo "${expected}  /tmp/shellcheck.tar.xz" | sha256sum -c -; \
     tar xJf /tmp/shellcheck.tar.xz --strip-components=1 -C /usr/local/bin/ "shellcheck-${SHELLCHECK_VERSION}/shellcheck"; \
     rm -f /tmp/shellcheck.tar.xz
@@ -39,9 +39,9 @@ echo 'gpgkey=https://packages.cloud.google.com/yum/doc/rpm-package-key-v10.gpg' 
 dnf install -y google-cloud-cli && \
 dnf clean all
 
-RUN curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="/usr/local/bin/" INSTALLER_NO_MODIFY_PATH=1 sh
+RUN curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="/usr/local/bin/" INSTALLER_NO_MODIFY_PATH=1 sh
 
-RUN curl -LsSf https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz | tar xzf - -C /usr/local/bin/ oc \
+RUN curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz | tar xzf - -C /usr/local/bin/ oc \
     && chmod +x /usr/local/bin/oc
 
 ARG GH_VERSION=2.103.2
@@ -54,7 +54,7 @@ RUN set -eu; \
       aarch64) expected="$GH_SHA256_ARM64"; dl_arch="arm64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -LsSf -o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${dl_arch}.tar.gz"; \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${dl_arch}.tar.gz"; \
     echo "${expected}  /tmp/gh.tar.gz" | sha256sum -c -; \
     tar xzf /tmp/gh.tar.gz --strip-components=1 -C /usr/local/; \
     rm -f /tmp/gh.tar.gz
@@ -69,7 +69,7 @@ RUN set -eu; \
       aarch64) expected="$GLAB_SHA256_ARM64"; dl_arch="arm64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -LsSf -o /tmp/glab.tar.gz "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${dl_arch}.tar.gz"; \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/glab.tar.gz "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${dl_arch}.tar.gz"; \
     echo "${expected}  /tmp/glab.tar.gz" | sha256sum -c -; \
     tar xzf /tmp/glab.tar.gz -C /usr/local/bin/ bin/glab --strip-components=1; \
     rm -f /tmp/glab.tar.gz
@@ -84,7 +84,7 @@ RUN set -eu; \
       aarch64) expected="$YQ_SHA256_ARM64"; dl_arch="arm64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -LsSf -o /tmp/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${dl_arch}"; \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${dl_arch}"; \
     echo "${expected}  /tmp/yq" | sha256sum -c -; \
     install -m 0755 /tmp/yq /usr/local/bin/yq; \
     rm -f /tmp/yq
@@ -99,7 +99,7 @@ RUN set -eu; \
       aarch64) expected="$RG_SHA256_AARCH64"; tarball="ripgrep-${RG_VERSION}-aarch64-unknown-linux-gnu.tar.gz" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -LsSf -o /tmp/rg.tar.gz "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${tarball}"; \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/rg.tar.gz "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${tarball}"; \
     echo "${expected}  /tmp/rg.tar.gz" | sha256sum -c -; \
     mkdir -p /tmp/rg-extract && \
     tar xzf /tmp/rg.tar.gz -C /tmp/rg-extract --strip-components=1 && \
@@ -125,7 +125,7 @@ RUN chown -R gemini:gemini /opt/ai-helpers
 
 RUN mkdir -p /home/gemini/.antigravity && chown -R gemini:gemini /home/gemini/.antigravity
 
-RUN curl -fsSL https://antigravity.google/cli/install.sh | bash && \
+RUN curl --retry 3 --retry-delay 2 --retry-all-errors -fsSL https://antigravity.google/cli/install.sh | bash && \
     mv /root/.local/bin/agy /usr/local/bin/agy && \
     chmod +x /usr/local/bin/agy
 

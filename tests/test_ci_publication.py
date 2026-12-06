@@ -761,6 +761,28 @@ class ImageSelectionTests(unittest.TestCase):
                          {"SUMMARY.json", "SHA256SUMS"})
         self.assertNotIn("*", upload["with"]["path"])
 
+    def test_main_surfaces_sanitized_captured_failure_metadata(self):
+        stderr = io.StringIO()
+        failure = CI.CapturedFailure("build failed; raw diagnostics retained privately",
+                                     operation="build", category="network-error", exit_status=22)
+        with patch.object(CI, "build", side_effect=failure), \
+                patch.object(CI.sys, "argv", ["ci_publication.py", "build", "--channel", "devel",
+                                              "--project", "antigravity-ai-helpers", "--output", "/tmp/out"]), \
+                patch.object(CI.sys, "stderr", stderr):
+            self.assertEqual(CI.main(), 1)
+        self.assertIn("operation=build; category=network-error; exit-status=22", stderr.getvalue())
+
+        poisoned = io.StringIO()
+        bad = CI.CapturedFailure("build failed; raw diagnostics retained privately",
+                                 operation=SECRET, category=SECRET, exit_status=9999)
+        with patch.object(CI, "build", side_effect=bad), \
+                patch.object(CI.sys, "argv", ["ci_publication.py", "build", "--channel", "devel",
+                                              "--project", "antigravity-ai-helpers", "--output", "/tmp/out"]), \
+                patch.object(CI.sys, "stderr", poisoned):
+            self.assertEqual(CI.main(), 1)
+        self.assertNotIn(SECRET, poisoned.getvalue())
+        self.assertIn("operation=unknown; category=protection-denied", poisoned.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
