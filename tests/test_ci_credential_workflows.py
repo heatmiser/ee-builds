@@ -473,9 +473,10 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
                     self.assertEqual(len(releases), 1)
                     self.assertEqual(" ".join(releases[0]["if"].split()),
                                      "success() && github.repository == 'heatmiser/ee-builds' && "
-                                     "github.ref == 'refs/heads/main' && matrix.image == 'antigravity-ai-helpers' && "
+                                     "github.ref == 'refs/heads/main' && "
+                                     "(matrix.image == 'antigravity-ai-helpers' || matrix.image == 'antigravity-preso-helpers') && "
                                      "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && "
-                                     "inputs.publish_image && inputs.image_name == 'antigravity-ai-helpers'))")
+                                     "inputs.publish_image && inputs.image_name == matrix.image))")
                     option = data["on"]["workflow_dispatch"]["inputs"]["publish_image"]
                     self.assertEqual((option["type"], option["default"]), ("boolean", "false"))
                     self.assertEqual(worker["environment"], "deploy")

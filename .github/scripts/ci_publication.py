@@ -181,10 +181,10 @@ def prepare(channel, private):
                   "tests/test_ci_publication.py", "tests/test_ci_report.py"}
         # The canary module supplies the isolated Podman store used by release.
         scoped = {
-            ".github/scripts/ci_image_release.py": {"antigravity-ai-helpers"},
-            "tests/test_ci_image_release.py": {"antigravity-ai-helpers"},
-            ".github/scripts/ci_registry_canary.py": {"antigravity-ai-helpers", "codex-ai-helpers"},
-            "tests/test_ci_registry_canary.py": {"antigravity-ai-helpers", "codex-ai-helpers"},
+            ".github/scripts/ci_image_release.py": {"antigravity-ai-helpers", "antigravity-preso-helpers"},
+            "tests/test_ci_image_release.py": {"antigravity-ai-helpers", "antigravity-preso-helpers"},
+            ".github/scripts/ci_registry_canary.py": {"antigravity-ai-helpers", "antigravity-preso-helpers", "codex-ai-helpers"},
+            "tests/test_ci_registry_canary.py": {"antigravity-ai-helpers", "antigravity-preso-helpers", "codex-ai-helpers"},
         }
         affected = {name for name in IMAGES if any(p.startswith(name + "/") for p in paths)}
         for path in paths:

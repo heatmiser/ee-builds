@@ -647,10 +647,13 @@ class ImageSelectionTests(unittest.TestCase):
         self.push()
         for path in ('.github/scripts/ci_image_release.py', 'tests/test_ci_image_release.py'):
             self.assertEqual(self.prepare("production", [path])["matrix"],
-                             {"include": [{"image": "antigravity-ai-helpers"}]})
+                             {"include": [{"image": "antigravity-ai-helpers"},
+                                          {"image": "antigravity-preso-helpers"}]})
         for path in ('.github/scripts/ci_registry_canary.py', 'tests/test_ci_registry_canary.py'):
             self.assertEqual(self.prepare("production", [path])["matrix"],
-                             {"include": [{"image": "antigravity-ai-helpers"}, {"image": "codex-ai-helpers"}]})
+                             {"include": [{"image": "antigravity-ai-helpers"},
+                                          {"image": "antigravity-preso-helpers"},
+                                          {"image": "codex-ai-helpers"}]})
 
     def test_ee_changes_do_not_select_any_plain_image(self):
         self.push()
@@ -699,8 +702,9 @@ class ImageSelectionTests(unittest.TestCase):
                 self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["publish_image"]["default"], "false")
                 for condition in ("success()", "github.event_name == 'push'", "github.event_name == 'workflow_dispatch'", "inputs.publish_image",
                                   "github.repository == 'heatmiser/ee-builds'", "github.ref == 'refs/heads/main'",
-                                  "inputs.image_name == 'antigravity-ai-helpers'",
-                                  "matrix.image == 'antigravity-ai-helpers'"):
+                                  "inputs.image_name == matrix.image",
+                                  "matrix.image == 'antigravity-ai-helpers'",
+                                  "matrix.image == 'antigravity-preso-helpers'"):
                     self.assertIn(condition, publish["if"])
                 self.assertIn("ci_image_release.py", publish["run"])
                 self.assertEqual(job["environment"], "deploy")

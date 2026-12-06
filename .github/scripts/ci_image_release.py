@@ -17,12 +17,13 @@ from ci_registry_canary import store
 
 REPOSITORY = "heatmiser/ee-builds"
 PROJECT = "antigravity-ai-helpers"
+PROJECTS = frozenset({"antigravity-ai-helpers", "antigravity-preso-helpers"})
 DESTINATION = "quay.io/s4v0/" + PROJECT
 PHASES = frozenset({"validation", "setup", "publication", "resolve-store", "tag-resolution",
                     "pull-store", "digest-pull", "identity", "runtime", "layers", "diagnostics", "summary"})
 OPERATIONS = frozenset({"source", "release-head", "image-id", "login", "push-0", "push-1", "store-graphroot",
                         "store-runroot", "rootless", "resolve-tag-0", "resolve-tag-1", "tag-digests-0",
-                        "tag-digests-1", "pull-digest", "runtime-agy", "runtime-tools", "export"})
+                        "tag-digests-1", "pull-digest", "runtime-agy", "runtime-tools", "runtime-preso", "export"})
 REASONS = {
     "Inspected image or public evidence changed; publication denied": "inspection-binding-changed",
     "Known credential found; publication denied": "credential-detected",
@@ -58,16 +59,19 @@ def failure_metadata(error, phase):
                 operation=operation, category=category, exit_status=status, reason=reason)
 
 
-def selection(*, optional=False):
+def selection(*, optional=False, project=None):
     event = ci.read_json(Path(os.environ.get("GITHUB_EVENT_PATH", "/nonexistent")))
     name = os.environ.get("GITHUB_EVENT_NAME")
     inputs = event.get("inputs", {})
+    if project is not None:
+        ci.require(project in PROJECTS, "Require allowlisted Antigravity release project")
     if name == "workflow_dispatch":
         requested = inputs.get("publish_image", "false")
         ci.require(requested in ("true", "false"), "Invalid publication input")
         if optional and requested == "false":
             return None
-        ci.require(requested == "true" and inputs.get("image_name") == PROJECT,
+        selected = inputs.get("image_name")
+        ci.require(requested == "true" and selected in PROJECTS and (project is None or selected == project),
                    "Require explicit manual Antigravity release selection")
     else:
         ci.require(name == "push" and not inputs, "Require main push or explicit manual release")
@@ -80,8 +84,9 @@ def selection(*, optional=False):
     return data
 
 
-def validate(build_output):
-    data = selection()
+def validate(build_output, project=PROJECT):
+    ci.require(project in PROJECTS, "Require allowlisted Antigravity release project")
+    data = selection(project=project)
     names = ("QUAY_USERNAME", "QUAY_PASSWORD", "GITHUB_TOKEN")
     ci.require(all(os.environ.get("CI_SECRET_" + name) for name in names)
                and os.environ["CI_SECRET_QUAY_USERNAME"] == "s4v0"
@@ -89,11 +94,11 @@ def validate(build_output):
                and os.environ.get("REGISTRY_PASSWORD") == os.environ["CI_SECRET_QUAY_PASSWORD"],
                "Release credentials missing or inconsistent")
     # This path is the current matrix job's build output, never an artifact download.
-    expected = Path(os.environ["RUNNER_TEMP"]).resolve() / ("plain-image-" + PROJECT)
+    expected = Path(os.environ["RUNNER_TEMP"]).resolve() / ("plain-image-" + project)
     ci.require(build_output == expected and build_output.resolve() == build_output,
                "Require current job inspected build output")
     record = ci.read_json(build_output / "public/receipt.json")
-    ci.require(record.get("project") == PROJECT and record.get("source_commit") == data["commit"]
+    ci.require(record.get("project") == project and record.get("source_commit") == data["commit"]
                and record.get("channel") == "production" and record.get("tag") == "latest"
                and record.get("runtime_checks") == record.get("credential_check") == "PASS"
                and type(record.get("image_layers")) is int and record["image_layers"] > 0,
@@ -110,11 +115,14 @@ def login(private):
                 input=(os.environ["CI_SECRET_QUAY_PASSWORD"] + "\n").encode(), timeout=120)
 
 
-def runtime(identity, private):
-    for stage, command in (
+def runtime(identity, private, project=PROJECT):
+    checks = [
         ("agy", ["--entrypoint", "agy", identity, "--version"]),
         ("tools", ["--entrypoint", "sh", identity, "-c", ci.ci_report.TOOL_CHECK]),
-    ):
+    ]
+    if project == "antigravity-preso-helpers":
+        checks.append(("preso", ["--entrypoint", "/usr/local/bin/preso-smoke-check.sh", identity]))
+    for stage, command in checks:
         ci.captured("runtime-" + stage,
                     ["podman", "run", "--rm", "--pull=never", "--network=none",
                      "-e", "AGY_HEADLESS=1", "-e", "AGY_TRUST_WORKSPACE=true", *command],
@@ -132,16 +140,17 @@ def scan_diagnostics(private, publication):
                     ci.inspect_known(stream, forbidden)
 
 
-def run(build_output, output, *, diagnostic=None):
+def run(build_output, output, *, project=PROJECT, diagnostic=None):
     diagnostic = {} if diagnostic is None else diagnostic
     diagnostic["phase"] = "validation"
-    data, record = validate(build_output)
+    data, record = validate(build_output, project=project)
+    destination = "quay.io/s4v0/" + project
     diagnostic["phase"] = "setup"
     private = ci.new_private(output)
     publication = build_output / "private/publication"
     try:
         # Retain fixed identity and intent even if a push fails before returning.
-        tags = [DESTINATION + ":latest", DESTINATION + ":" + data["commit"]]
+        tags = [destination + ":latest", destination + ":" + data["commit"]]
         (private / "intent.json").write_text(json.dumps({
             "source_commit": data["commit"], "run_id": data["run_id"],
             "run_attempt": data["run_attempt"], "tags": tags,
@@ -154,12 +163,12 @@ def run(build_output, output, *, diagnostic=None):
             timeout=120).read_text().strip()
         ci.require(current == data["commit"] + "\trefs/heads/main",
                    "Release source is no longer current main")
-        published = ci.publish(PROJECT, "production", build_output)
+        published = ci.publish(project, "production", build_output)
         ci.require(published.get("tags") == tags
                    and isinstance(published.get("digest"), str)
                    and re.fullmatch(r"sha256:[a-f0-9]{64}", published["digest"]),
                    "Unexpected release publication evidence")
-        reference = DESTINATION + "@" + published["digest"]
+        reference = destination + "@" + published["digest"]
         identity = record["image_id"]
         diagnostic["phase"] = "resolve-store"
         with store(private, "resolve-store") as resolve:
@@ -188,7 +197,7 @@ def run(build_output, output, *, diagnostic=None):
                                                      reference], pulled).read_text().strip()
                 ci.require(ci.normalize_image_id(observed) == identity, "Pulled image differs from built image")
                 diagnostic["phase"] = "runtime"
-                runtime(identity, pulled)
+                runtime(identity, pulled, project=project)
                 diagnostic["phase"] = "layers"
                 oci = pulled / "oci"
                 ci.captured("export", ["podman", "save", "--format", "oci-dir", "--uncompressed",
@@ -200,7 +209,7 @@ def run(build_output, output, *, diagnostic=None):
         diagnostic["phase"] = "diagnostics"
         scan_diagnostics(private, publication)
         diagnostic["phase"] = "summary"
-        summary = dict(schema_version=1, status="PASS", environment="deploy", project=PROJECT,
+        summary = dict(schema_version=1, status="PASS", environment="deploy", project=project,
                        source_commit=data["commit"], run_id=data["run_id"], run_attempt=data["run_attempt"],
                        tags=tags, reference=reference, image_id=identity, image_layers=layers,
                        inspected_image_publication="PASS", remote_tags_digest="PASS", isolated_digest_pull="PASS",
@@ -224,6 +233,7 @@ def run(build_output, output, *, diagnostic=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-request", action="store_true")
+    parser.add_argument("--project", default=PROJECT)
     parser.add_argument("--build-output", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -236,7 +246,7 @@ def main():
             print("Image publication request checked")
         else:
             ci.require(args.build_output is not None and args.output is not None, "Release paths required")
-            run(args.build_output, args.output, diagnostic=diagnostic)
+            run(args.build_output, args.output, project=args.project, diagnostic=diagnostic)
             print("Antigravity release verified; checked digest summary retained")
     except Exception as error:
         message = "Antigravity release incomplete; publication may have occurred; raw details suppressed"
