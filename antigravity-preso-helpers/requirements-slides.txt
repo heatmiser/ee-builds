@@ -1,0 +1,52 @@
+cairocffi==1.7.1
+    # via cairosvg
+cairosvg==2.9.1
+cffi==2.1.1
+    # via cairocffi
+contourpy==1.4.0
+    # via matplotlib
+cssselect2==0.10.1
+    # via cairosvg
+cycler==0.12.1
+    # via matplotlib
+defusedxml==0.7.1
+    # via cairosvg
+fonttools==4.69.1
+    # via matplotlib
+kiwisolver==1.5.1
+    # via matplotlib
+lxml==6.2.1
+    # via python-pptx
+matplotlib==3.11.2
+numpy==2.5.5
+    # via
+    #   contourpy
+    #   matplotlib
+packaging==26.4
+    # via matplotlib
+pillow==13.0.0
+    # via
+    #   cairosvg
+    #   matplotlib
+    #   python-pptx
+pycparser==3.12
+    # via cffi
+pyparsing==3.3.3
+    # via matplotlib
+python-dateutil==4.0.0
+    # via matplotlib
+python-pptx==1.0.2
+tinycss2==1.5.1
+    # via
+    #   cairosvg
+    #   cssselect2
+typing-extensions==4.16.0
+    # via python-pptx
+tzdata==2026.6
+    # via python-dateutil
+webencodings==0.6.1
+    # via
+    #   cssselect2
+    #   tinycss2
+xlsxwriter==3.3.5
+    # via python-pptx

@@ -27,7 +27,8 @@ import ci_secrets
 
 
 ROOT = Path(__file__).resolve().parents[2]
-IMAGES = ("antigravity-ai-helpers", "codex-ai-helpers", "gemini-ai-helpers",
+IMAGES = ("antigravity-ai-helpers", "antigravity-preso-helpers",
+          "codex-ai-helpers", "gemini-ai-helpers",
           "opencode-ai-helpers", "k8s-launch-kit")
 PUBLIC_FILES = {"receipt.json", "report.txt", "SHA256SUMS"}
 MAX_FILE = 2 * 1024**3
@@ -523,7 +524,8 @@ def build(project, channel, output):
             kwargs["env"] = child_env(private)
             return subprocess.run(argv, **kwargs)
 
-        container_env = {"AGY_HEADLESS": "1", "AGY_TRUST_WORKSPACE": "true"} if project == "antigravity-ai-helpers" else {}
+        container_env = ({"AGY_HEADLESS": "1", "AGY_TRUST_WORKSPACE": "true"}
+                         if project in ("antigravity-ai-helpers", "antigravity-preso-helpers") else {})
         status = ci_report.generate("image", local, f"{registry}/{namespace}/{local}", head, checks,
                                     run=run, network="none", container_env=container_env)
         require(status == 0, "Image runtime checks failed; raw diagnostics retained privately")

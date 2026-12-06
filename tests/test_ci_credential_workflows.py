@@ -441,8 +441,9 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
                 self.assertEqual(len(commands), 1)
                 self.assertNotIn("false", commands[0].get("if", ""))
 
-    def test_all_five_plain_projects_remain_selectable_and_buildable(self):
-        projects = {"antigravity-ai-helpers", "codex-ai-helpers", "gemini-ai-helpers",
+    def test_all_plain_projects_remain_selectable_and_buildable(self):
+        projects = {"antigravity-ai-helpers", "antigravity-preso-helpers",
+                    "codex-ai-helpers", "gemini-ai-helpers",
                     "opencode-ai-helpers", "k8s-launch-kit"}
         for name in ("pr-image-build.yml", "push-image-build.yml"):
             data = workflow(name)

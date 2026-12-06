@@ -76,6 +76,7 @@ class EEMatrixTests(unittest.TestCase):
         # Shared changes run the offline contract suite; full EE qualification
         # remains an explicit readiness step rather than silently enabling it.
         for path in ('antigravity-ai-helpers/requirements.txt',
+                     'antigravity-preso-helpers/requirements-slides.txt',
                      'codex-ai-helpers/files/config.py', '.github/scripts/ee_build.py'):
             self.assertEqual(self.generate([path]), {'include': []})
 
@@ -86,7 +87,8 @@ class EEMatrixTests(unittest.TestCase):
             data = yaml.load((ROOT / '.github/workflows' / filename).read_text(), Loader=yaml.BaseLoader)
             paths = data['on'][event]['paths']
             self.assertEqual({p for p in paths if p.endswith('/**')}, contexts)
-            for image in ('antigravity-ai-helpers', 'codex-ai-helpers', 'gemini-ai-helpers',
+            for image in ('antigravity-ai-helpers', 'antigravity-preso-helpers',
+                          'codex-ai-helpers', 'gemini-ai-helpers',
                           'opencode-ai-helpers', 'k8s-launch-kit'):
                 for suffix in ('requirements.txt', 'files/config.py', 'README.md'):
                     with self.subTest(workflow=filename, image=image, suffix=suffix):

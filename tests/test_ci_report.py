@@ -59,6 +59,31 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(calls, [prefix + ['--entrypoint', 'example', 'example-image:pr-64-test', '--version'],
                                  prefix + ['--entrypoint', 'sh', 'example-image:pr-64-test', '-c', REPORT.TOOL_CHECK]])
 
+    def test_antigravity_preso_helpers_runs_preso_smoke_check(self):
+        preso = self.work / 'antigravity-preso-helpers'
+        preso.mkdir()
+        (preso / 'image.yaml').write_text('cli_binary: agy\n')
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0)
+
+        local_image = 'antigravity-preso-helpers:pr-77-test'
+        reference = 'ghcr.io/heatmiser/' + local_image
+        with patch.object(REPORT, 'ROOT', self.work):
+            status = REPORT.generate('image', local_image, reference, COMMIT, self.output, run=run,
+                                     network='none', container_env={'AGY_HEADLESS': '1', 'AGY_TRUST_WORKSPACE': 'true'})
+        self.assertEqual(status, 0)
+        prefix = ['podman', 'run', '--rm', '--pull=never', '--network=none',
+                  '--env', 'AGY_HEADLESS=1', '--env', 'AGY_TRUST_WORKSPACE=true']
+        self.assertEqual(calls, [
+            prefix + ['--entrypoint', 'agy', local_image, '--version'],
+            prefix + ['--entrypoint', 'sh', local_image, '-c', REPORT.TOOL_CHECK],
+            prefix + ['--entrypoint', '/usr/local/bin/preso-smoke-check.sh', local_image]])
+        report = (self.output / 'commands-antigravity-preso-helpers.txt').read_text()
+        self.assertIn('- preso-smoke-check: PASS', report)
+
     def test_default_ee_runtime_commands_remain_unchanged(self):
         calls = []
 

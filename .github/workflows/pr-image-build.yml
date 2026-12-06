@@ -19,6 +19,7 @@ on:
       - '.github/workflows/pr-image-build.yml'
       - '.github/workflows/push-image-build.yml'
       - 'antigravity-ai-helpers/**'
+      - 'antigravity-preso-helpers/**'
       - 'codex-ai-helpers/**'
       - 'gemini-ai-helpers/**'
       - 'opencode-ai-helpers/**'
@@ -31,13 +32,14 @@ on:
         type: boolean
         default: false
       image_name:
-        description: 'Plain-container project to build, or all five'
+        description: 'Plain-container project to build, or all'
         required: true
         type: choice
         default: all
         options:
           - all
           - antigravity-ai-helpers
+          - antigravity-preso-helpers
           - codex-ai-helpers
           - gemini-ai-helpers
           - opencode-ai-helpers

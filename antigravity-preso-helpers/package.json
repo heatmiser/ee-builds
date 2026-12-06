@@ -1,0 +1,10 @@
+{
+  "name": "antigravity-preso-helpers-node",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@marp-team/marp-cli": "^4.2.3",
+    "playwright": "^1.58.2",
+    "pptxgenjs": "^4.0.1"
+  }
+}
