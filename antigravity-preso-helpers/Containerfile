@@ -11,7 +11,7 @@ RUN set -eu; \
     fi
 
 # Unentitled UBI 10 BaseOS/AppStream rendering, font, LibreOffice, and Chromium shared libraries
-RUN dnf install -y \
+RUN dnf install -y --setopt=install_weak_deps=False \
     poppler-utils \
     fontconfig \
     cairo \
@@ -93,7 +93,7 @@ RUN set -eu; \
     mkdir -p /tmp/lo-extract; \
     tar -xzf /tmp/libreoffice.tar.gz -C /tmp/lo-extract; \
     rm -f /tmp/lo-extract/*/RPMS/*desktop-integration* /tmp/lo-extract/*/RPMS/*freedesktop-menus*; \
-    dnf install -y --nogpgcheck /tmp/lo-extract/*/RPMS/*.rpm; \
+    dnf install -y --setopt=install_weak_deps=False --nogpgcheck /tmp/lo-extract/*/RPMS/*.rpm; \
     dnf clean all; \
     ln -sf /opt/libreoffice*/program/soffice /usr/local/bin/soffice; \
     test -x /usr/local/bin/soffice; \
