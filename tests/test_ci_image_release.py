@@ -162,7 +162,7 @@ class ReleaseTests(unittest.TestCase):
         self.assert_unpublished()
 
     def test_other_images_all_and_false_opt_in_rejected(self):
-        for selected in ('all', *[p for p in release.ci.IMAGES if p != release.PROJECT]):
+        for selected in ('all', *[p for p in release.ci.IMAGES if p not in release.PROJECTS]):
             self.event_data['inputs']['image_name'] = selected
             self.write_event()
             with self.subTest(selected=selected), self.assertRaises(Exception):
@@ -426,6 +426,18 @@ class ReleaseTests(unittest.TestCase):
              patch.object(release.ci, 'publish') as publish, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(release.main(), 0)
         publish.assert_not_called()
+
+    def test_preso_project_allowlisted_with_runtime_preso_and_other_images_rejected(self):
+        self.event_data['inputs'] = {'publish_image': 'true', 'image_name': 'antigravity-preso-helpers'}
+        self.write_event()
+        self.assertIsNotNone(release.selection(project='antigravity-preso-helpers'))
+        with self.assertRaises(release.ci.PublicError):
+            release.selection(project='codex-ai-helpers')
+        calls = []
+        with patch.object(release.ci, 'captured', side_effect=lambda stage, argv, *a, **k: calls.append((stage, argv))):
+            release.runtime('sha256:' + 'a' * 64, self.work, project='antigravity-preso-helpers')
+        self.assertEqual([s for s, _ in calls], ['runtime-agy', 'runtime-tools', 'runtime-preso'])
+        self.assertIn('/usr/local/bin/preso-smoke-check.sh', calls[2][1])
 
 
 class WorkflowTests(unittest.TestCase):

@@ -32,6 +32,18 @@ hybrid `.pptx` + HTML/Marp authoring and headless visual QA toolchain.
 ## CI/CD
 
 Changes in this directory select only `antigravity-preso-helpers` in
-**Devel Image Build** and **Prod Image Build**. CI runs network-disabled
-`agy --version`, toolbox checks, and `preso-smoke-check.sh` as `USER gemini`.
-Production publication remains held pending qualification.
+**Devel Image Build** and **Prod Image Build**. PR builds use the `test`
+environment and never publish. After merge to `main`, **Prod Image Build**
+uses `deploy` and automatically publishes:
+
+- `quay.io/s4v0/antigravity-preso-helpers:latest`
+- `quay.io/s4v0/antigravity-preso-helpers:<full-source-commit>`
+
+Manual publication remains available by dispatching **Prod Image Build** on
+`main` with `image_name=antigravity-preso-helpers` and `publish_image=true`.
+Publication checks mirror `antigravity-ai-helpers`: live `main`-ref supersession
+check, two fresh isolated verification stores, digest-only pull, configuration
+and layer-count comparison, network-disabled `agy --version`, toolbox checks,
+and `preso-smoke-check.sh` as `USER gemini`, full layer credential inspection,
+and guarded `image-release-antigravity-preso-helpers` (`SUMMARY.json` and
+`SHA256SUMS`) artifact upload.

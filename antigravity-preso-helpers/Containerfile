@@ -1,4 +1,4 @@
-FROM quay.io/s4v0/antigravity-ai-helpers@sha256:05336f424292fcdf1ed2be0463fed31c88958cbd957ec68169bf1fd3db99d8d7
+FROM quay.io/s4v0/antigravity-ai-helpers@sha256:14ad8945c20d6b1ca5b625642e3a85da619aac453fcc69f2091ff2e2a477f606
 
 USER root
 
