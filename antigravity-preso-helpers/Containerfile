@@ -32,6 +32,9 @@ RUN dnf install -y --setopt=install_weak_deps=False \
     libdrm \
     libxkbcommon \
     mesa-libgbm \
+    mesa-libGL \
+    mesa-libEGL \
+    libX11-xcb \
     alsa-lib \
     libXcomposite \
     libXdamage \
