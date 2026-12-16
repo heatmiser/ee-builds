@@ -17,7 +17,7 @@ for family in "Red Hat Display" "Red Hat Text" "Red Hat Mono" "Ubuntu Mono" "Not
 done
 
 # 2. Verify Python presentation venv imports
-/opt/slides-venv/bin/python -c "import pptx, PIL, matplotlib, cairosvg, lxml, defusedxml; print('slides-venv OK')"
+/opt/slides-venv/bin/python -c "import pptx, docx, openpyxl, PIL, matplotlib, cairosvg, lxml, defusedxml; print('slides-venv OK')"
 
 # 3. Verify d2 diagram rendering and cairosvg rasterization
 d2 --version
@@ -107,5 +107,80 @@ from PIL import Image
 with Image.open(sys.argv[1]) as img:
     assert img.size == (1920, 1080), f"Unexpected Playwright PNG size: {img.size}"
 PY
+
+# 6. Path C end-to-end: pandoc Markdown -> .docx, python-docx build, openpyxl round-trip,
+#    and LibreOffice PDF -> pdftoppm PNG visual QA for Docs and Sheets
+pandoc --version
+cat > "$workdir/smoke-doc.md" <<'EOF'
+---
+title: Antigravity Docs Smoke Test
+---
+
+Smoke paragraph with **bold** and *italic* text.
+EOF
+pandoc "$workdir/smoke-doc.md" -o "$workdir/smoke-pandoc.docx"
+test -s "$workdir/smoke-pandoc.docx"
+
+/opt/slides-venv/bin/python - \
+  "$workdir/smoke-pandoc.docx" "$workdir/smoke-native.docx" "$workdir/smoke-sheet.xlsx" <<'PY'
+import sys
+import zipfile
+
+from docx import Document
+from lxml import etree
+from openpyxl import Workbook, load_workbook
+
+# Assert OOXML content of the pandoc-generated .docx (pandoc wraps the body
+# in w:sdt, so descend the full tree rather than Document.paragraphs)
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    root = etree.fromstring(zf.read("word/document.xml"))
+ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+paras = [
+    "".join(t.text or "" for t in p.findall(".//w:t", ns))
+    for p in root.findall(".//w:p", ns)
+]
+assert any("Antigravity Docs Smoke Test" in p for p in paras), "pandoc title paragraph missing"
+assert any("Smoke paragraph" in p for p in paras), "pandoc body paragraph missing"
+
+# Build a native .docx via python-docx and re-read it
+doc = Document()
+doc.add_heading("Antigravity Native Docx Smoke", 0)
+doc.add_paragraph("Native python-docx + LibreOffice + Poppler QA")
+doc.save(sys.argv[2])
+native = Document(sys.argv[2])
+assert native.paragraphs[0].text == "Antigravity Native Docx Smoke", (
+    f"Unexpected native docx heading: {native.paragraphs[0].text!r}"
+)
+
+# Write then re-read an .xlsx workbook via openpyxl
+wb = Workbook()
+ws = wb.active
+ws["A1"] = "Antigravity Sheets Smoke"
+ws["B2"] = 42
+wb.save(sys.argv[3])
+wb = load_workbook(sys.argv[3])
+ws = wb.active
+assert ws["A1"].value == "Antigravity Sheets Smoke", f"Unexpected A1 value: {ws['A1'].value!r}"
+assert ws["B2"].value == 42, f"Unexpected B2 value: {ws['B2'].value!r}"
+PY
+
+for src in smoke-native.docx smoke-sheet.xlsx; do
+  soffice \
+    "-env:UserInstallation=file://${workdir}/lo-profile" \
+    --headless \
+    --norestore \
+    --convert-to pdf \
+    --outdir "$workdir" \
+    "$workdir/$src"
+
+  pdftoppm -png -r 150 "$workdir/${src%.*}.pdf" "$workdir/${src%.*}-page"
+  /opt/slides-venv/bin/python - "$workdir/${src%.*}-page-1.png" <<'PY'
+import sys
+from PIL import Image
+
+with Image.open(sys.argv[1]) as img:
+    assert img.size[0] > 0 and img.size[1] > 0, f"Unexpected document PNG size: {img.size}"
+PY
+done
 
 echo "preso-smoke-check PASS"
