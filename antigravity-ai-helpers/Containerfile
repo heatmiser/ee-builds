@@ -14,6 +14,8 @@ RUN dnf install -y \
     libsecret \
     && dnf clean all
 
+# Downloads force HTTP/1.1: transient curl exit 92 (CURLE_HTTP2_STREAM) on
+# CDN transfers is not reliably covered by --retry-all-errors.
 ARG SHELLCHECK_VERSION=v0.12.0
 ARG SHELLCHECK_SHA256_X86_64=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
 ARG SHELLCHECK_SHA256_AARCH64=ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491
@@ -24,7 +26,7 @@ RUN set -eu; \
       aarch64) expected="$SHELLCHECK_SHA256_AARCH64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${arch}.tar.xz"; \
+    curl --http1.1 --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${arch}.tar.xz"; \
     echo "${expected}  /tmp/shellcheck.tar.xz" | sha256sum -c -; \
     tar xJf /tmp/shellcheck.tar.xz --strip-components=1 -C /usr/local/bin/ "shellcheck-${SHELLCHECK_VERSION}/shellcheck"; \
     rm -f /tmp/shellcheck.tar.xz
@@ -39,9 +41,9 @@ echo 'gpgkey=https://packages.cloud.google.com/yum/doc/rpm-package-key-v10.gpg' 
 dnf install -y google-cloud-cli && \
 dnf clean all
 
-RUN curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="/usr/local/bin/" INSTALLER_NO_MODIFY_PATH=1 sh
+RUN curl --http1.1 --retry 3 --retry-delay 2 --retry-all-errors -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="/usr/local/bin/" INSTALLER_NO_MODIFY_PATH=1 sh
 
-RUN curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz | tar xzf - -C /usr/local/bin/ oc \
+RUN curl --http1.1 --retry 3 --retry-delay 2 --retry-all-errors -LsSf https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz | tar xzf - -C /usr/local/bin/ oc \
     && chmod +x /usr/local/bin/oc
 
 ARG GH_VERSION=2.108.0
@@ -54,7 +56,7 @@ RUN set -eu; \
       aarch64) expected="$GH_SHA256_ARM64"; dl_arch="arm64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${dl_arch}.tar.gz"; \
+    curl --http1.1 --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${dl_arch}.tar.gz"; \
     echo "${expected}  /tmp/gh.tar.gz" | sha256sum -c -; \
     tar xzf /tmp/gh.tar.gz --strip-components=1 -C /usr/local/; \
     rm -f /tmp/gh.tar.gz
@@ -69,7 +71,7 @@ RUN set -eu; \
       aarch64) expected="$GLAB_SHA256_ARM64"; dl_arch="arm64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/glab.tar.gz "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${dl_arch}.tar.gz"; \
+    curl --http1.1 --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/glab.tar.gz "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${dl_arch}.tar.gz"; \
     echo "${expected}  /tmp/glab.tar.gz" | sha256sum -c -; \
     tar xzf /tmp/glab.tar.gz -C /usr/local/bin/ bin/glab --strip-components=1; \
     rm -f /tmp/glab.tar.gz
@@ -84,7 +86,7 @@ RUN set -eu; \
       aarch64) expected="$YQ_SHA256_ARM64"; dl_arch="arm64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${dl_arch}"; \
+    curl --http1.1 --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${dl_arch}"; \
     echo "${expected}  /tmp/yq" | sha256sum -c -; \
     install -m 0755 /tmp/yq /usr/local/bin/yq; \
     rm -f /tmp/yq
@@ -99,7 +101,7 @@ RUN set -eu; \
       aarch64) expected="$RG_SHA256_AARCH64"; tarball="ripgrep-${RG_VERSION}-aarch64-unknown-linux-gnu.tar.gz" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/rg.tar.gz "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${tarball}"; \
+    curl --http1.1 --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/rg.tar.gz "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${tarball}"; \
     echo "${expected}  /tmp/rg.tar.gz" | sha256sum -c -; \
     mkdir -p /tmp/rg-extract && \
     tar xzf /tmp/rg.tar.gz -C /tmp/rg-extract --strip-components=1 && \
@@ -150,7 +152,7 @@ RUN set -eu; \
       aarch64) url="$AGY_URL_ARM64"; expected="$AGY_SHA512_ARM64" ;; \
       *) echo "Unsupported arch for agy: $arch" >&2; exit 1 ;; \
     esac; \
-    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/agy.tar.gz "$url"; \
+    curl --http1.1 --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/agy.tar.gz "$url"; \
     echo "${expected}  /tmp/agy.tar.gz" | sha512sum -c -; \
     tar xzf /tmp/agy.tar.gz -C /tmp/ antigravity; \
     install -m 0755 /tmp/antigravity /usr/local/bin/agy; \
