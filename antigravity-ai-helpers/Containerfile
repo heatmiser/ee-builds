@@ -1,4 +1,4 @@
-FROM registry.access.redhat.com/ubi10/ubi:10.3@sha256:63cb75cb0df7775e722843be050ed2cbd8dd8871d15dfd759b8c5014a42f62f0
+FROM registry.access.redhat.com/ubi10/ubi:10.3@sha256:7494c76b006644073236523ae5c1f5fb45755746848438ea614460fab0094767
 
 RUN dnf install -y \
     nodejs \
@@ -14,9 +14,9 @@ RUN dnf install -y \
     libsecret \
     && dnf clean all
 
-ARG SHELLCHECK_VERSION=v0.11.0
-ARG SHELLCHECK_SHA256_X86_64=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
-ARG SHELLCHECK_SHA256_AARCH64=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+ARG SHELLCHECK_VERSION=v0.12.0
+ARG SHELLCHECK_SHA256_X86_64=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+ARG SHELLCHECK_SHA256_AARCH64=ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491
 RUN set -eu; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -44,9 +44,9 @@ RUN curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf https://astral.sh/uv
 RUN curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz | tar xzf - -C /usr/local/bin/ oc \
     && chmod +x /usr/local/bin/oc
 
-ARG GH_VERSION=2.103.2
-ARG GH_SHA256_AMD64=62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8
-ARG GH_SHA256_ARM64=4c3e99a50bd8b181a3fe9d69b25dd978bac768148d88f01507c6b4d1ef61a443
+ARG GH_VERSION=2.108.0
+ARG GH_SHA256_AMD64=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+ARG GH_SHA256_ARM64=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
 RUN set -eu; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -59,9 +59,9 @@ RUN set -eu; \
     tar xzf /tmp/gh.tar.gz --strip-components=1 -C /usr/local/; \
     rm -f /tmp/gh.tar.gz
 
-ARG GLAB_VERSION=1.124.0
-ARG GLAB_SHA256_AMD64=63df684842b0697e418649dd64374d37ac1da0fbcdcb422d6a5557222f8bb40f
-ARG GLAB_SHA256_ARM64=0716395a0efeb991fc844b33fe55310645afcbd9b9746e50c725e9d1cd1b8d16
+ARG GLAB_VERSION=1.140.0
+ARG GLAB_SHA256_AMD64=122d79b077a23cebe169e9fc529b2fb94dcb7591babf9dfd6ece0ef32ef12b3c
+ARG GLAB_SHA256_ARM64=1ba946e3599f9a32ffde4726c11aa9a24e7640ae80c6933a03e754e5600767b5
 RUN set -eu; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -74,9 +74,9 @@ RUN set -eu; \
     tar xzf /tmp/glab.tar.gz -C /usr/local/bin/ bin/glab --strip-components=1; \
     rm -f /tmp/glab.tar.gz
 
-ARG YQ_VERSION=v4.54.1
-ARG YQ_SHA256_AMD64=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
-ARG YQ_SHA256_ARM64=189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b
+ARG YQ_VERSION=v4.55.1
+ARG YQ_SHA256_AMD64=6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
+ARG YQ_SHA256_ARM64=69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9
 RUN set -eu; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -89,9 +89,9 @@ RUN set -eu; \
     install -m 0755 /tmp/yq /usr/local/bin/yq; \
     rm -f /tmp/yq
 
-ARG RG_VERSION=15.2.0
-ARG RG_SHA256_X86_64=33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c
-ARG RG_SHA256_AARCH64=a740b91c82eaf9914cfedd353572f2791cbe0162c84101ee0951058f4dcbc90d
+ARG RG_VERSION=16.0.0
+ARG RG_SHA256_X86_64=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
+ARG RG_SHA256_AARCH64=0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740
 RUN set -eu; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -121,13 +121,41 @@ ARG AI_HELPERS_REF=main
 RUN git clone --depth=1 --branch ${AI_HELPERS_REF} \
     https://github.com/heatmiser/ai-helpers /opt/ai-helpers
 RUN python3 /opt/ai-helpers/scripts/fetch_external_plugins.py /opt/ai-helpers
+# Fail fast if an ai-helpers reorganization breaks skills population.
+# Layout since the upstream merge: plugins/odh-*/skills plus the deprecated
+# odh-ai-helpers umbrella re-exporting all skills as relative symlinks.
+RUN set -eu; \
+    skills_dir=/opt/ai-helpers/plugins/odh-ai-helpers/skills; \
+    test -d "$skills_dir" && test -d /opt/ai-helpers/gems; \
+    broken="$(find "$skills_dir" -mindepth 1 -maxdepth 1 -type l ! -exec test -e {} \; -print | wc -l)"; \
+    test "$broken" -eq 0 || { echo "Broken ai-helpers skill symlinks: $broken" >&2; exit 1; }; \
+    count="$(find -L "$skills_dir" -mindepth 1 -maxdepth 1 -type d | wc -l)"; \
+    test "$count" -ge 70 || { echo "Expected >= 70 ai-helpers skills, found $count" >&2; exit 1; }; \
+    echo "ai-helpers skills OK: $count"
 RUN chown -R gemini:gemini /opt/ai-helpers
 
 RUN mkdir -p /home/gemini/.antigravity && chown -R gemini:gemini /home/gemini/.antigravity
 
-RUN curl --retry 3 --retry-delay 2 --retry-all-errors -fsSL https://antigravity.google/cli/install.sh | bash && \
-    mv /root/.local/bin/agy /usr/local/bin/agy && \
-    chmod +x /usr/local/bin/agy
+# Antigravity CLI pinned from the upstream release manifest (version, URL,
+# sha512 per arch). Replaces the former floating antigravity.google install.sh.
+ARG AGY_VERSION=1.6.1
+ARG AGY_URL_AMD64=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz
+ARG AGY_URL_ARM64=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-arm/cli_linux_arm64.tar.gz
+ARG AGY_SHA512_AMD64=30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0
+ARG AGY_SHA512_ARM64=285b61051acd1d6ff45caf837e7ec8c967fd19ebaae3f9f497f1e1518d90c7eed0cff59a5d210d59f52488655868e405f4fef4cd3d9c9908cd7288edf75cd474
+RUN set -eu; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+      x86_64)  url="$AGY_URL_AMD64"; expected="$AGY_SHA512_AMD64" ;; \
+      aarch64) url="$AGY_URL_ARM64"; expected="$AGY_SHA512_ARM64" ;; \
+      *) echo "Unsupported arch for agy: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/agy.tar.gz "$url"; \
+    echo "${expected}  /tmp/agy.tar.gz" | sha512sum -c -; \
+    tar xzf /tmp/agy.tar.gz -C /tmp/ antigravity; \
+    install -m 0755 /tmp/antigravity /usr/local/bin/agy; \
+    AGY_HEADLESS=1 AGY_TRUST_WORKSPACE=true timeout 30 /usr/local/bin/agy --version >/dev/null; \
+    rm -f /tmp/agy.tar.gz /tmp/antigravity
 
 COPY antigravity-entrypoint.sh /usr/local/sbin/antigravity-entrypoint.sh
 RUN chmod +x /usr/local/sbin/antigravity-entrypoint.sh

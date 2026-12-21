@@ -74,5 +74,8 @@ verification records their observed digest at release time.
 The smoke tests use `AGY_HEADLESS=1` and `AGY_TRUST_WORKSPACE=true`; they do not
 qualify interactive authentication, real agent tasks or persistent workspace/config
 mounts. Supplied-value checks are not a universal secret scan. Signing, SBOMs and
-attestations remain follow-up work. Floating installers/packages prevent a claim
-of reproducible builds; each release must pass its own checks.
+attestations remain follow-up work. The Antigravity CLI is installed from a
+pinned manifest URL with sha512 verification per architecture; the remaining
+floating inputs (uv installer, `oc` from the stable stream, unpinned Python
+packages) still prevent a claim of fully reproducible builds, and each release
+must pass its own checks.

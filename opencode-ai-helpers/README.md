@@ -2,12 +2,12 @@
 
 Build directory for the `opencode-ai-helpers` container image.
 
-Installs OpenCode v2 from the pinned npm package `@opencode/cli@2.0.28`.
+Installs OpenCode v2 from the pinned npm package `@opencode/cli@2.6.6`.
 The build checks that the installed `opencode` executable reports its version.
 
 **User-facing documentation** — usage, tool inventory, and authentication options —
 lives in the
-[ai-helpers repository](https://github.com/opendatahub-io/ai-helpers/tree/main/images/opencode/).
+[ai-helpers repository](https://github.com/heatmiser/ai-helpers#using-with-opencodeai).
 
 ## Files
 
@@ -23,7 +23,7 @@ podman build --tag opencode-ai-helpers:dev ee-builds/opencode-ai-helpers/
 
 Override the pinned OpenCode v2 version or ai-helpers branch:
 
-podman build --build-arg OPENCODE_VERSION=2.0.28 --build-arg AI_HELPERS_REF=main --tag opencode-ai-helpers:dev ee-builds/opencode-ai-helpers/
+podman build --build-arg OPENCODE_VERSION=2.6.6 --build-arg AI_HELPERS_REF=main --tag opencode-ai-helpers:dev ee-builds/opencode-ai-helpers/
 
 ## Upgrading from OpenCode v1
 
@@ -38,7 +38,7 @@ rebuilding this image does not rewrite host configuration.
 
 Changes to this directory trigger the image build workflows automatically:
 
-- **PR** → `pr-image-build.yml` builds and pushes to GHCR
-- **Merge to main** → `push-image-build.yml` builds and pushes to quay.io
+- **PR** → `pr-image-build.yml` builds, verifies and scans; devel publication is held
+- **Merge to main** → `push-image-build.yml` builds and qualifies; Quay publication remains held (only the antigravity pair publishes)
 
 See `.github/workflows/` for details.

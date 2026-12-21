@@ -1,4 +1,4 @@
-FROM registry.access.redhat.com/ubi10/ubi:10.2@sha256:802583cce6369422f62434fccd9bf310655c065cc9f4f60a007faf095e57afc7
+FROM registry.access.redhat.com/ubi10/ubi:10.3@sha256:7494c76b006644073236523ae5c1f5fb45755746848438ea614460fab0094767
 
 RUN dnf install -y \
     nodejs \
@@ -14,9 +14,9 @@ RUN dnf install -y \
     libsecret \
     && dnf clean all
 
-ARG SHELLCHECK_VERSION=v0.11.0
-ARG SHELLCHECK_SHA256_X86_64=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
-ARG SHELLCHECK_SHA256_AARCH64=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+ARG SHELLCHECK_VERSION=v0.12.0
+ARG SHELLCHECK_SHA256_X86_64=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+ARG SHELLCHECK_SHA256_AARCH64=ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491
 RUN set -eu; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -24,19 +24,19 @@ RUN set -eu; \
       aarch64) expected="$SHELLCHECK_SHA256_AARCH64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -LsSf -o /tmp/shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${arch}.tar.xz"; \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${arch}.tar.xz"; \
     echo "${expected}  /tmp/shellcheck.tar.xz" | sha256sum -c -; \
     tar xJf /tmp/shellcheck.tar.xz --strip-components=1 -C /usr/local/bin/ "shellcheck-${SHELLCHECK_VERSION}/shellcheck"; \
     rm -f /tmp/shellcheck.tar.xz
 
-RUN curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="/usr/local/bin/" INSTALLER_NO_MODIFY_PATH=1 sh
+RUN curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="/usr/local/bin/" INSTALLER_NO_MODIFY_PATH=1 sh
 
-RUN curl -LsSf https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz | tar xzf - -C /usr/local/bin/ oc \
+RUN curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz | tar xzf - -C /usr/local/bin/ oc \
     && chmod +x /usr/local/bin/oc
 
-ARG GH_VERSION=2.101.0
-ARG GH_SHA256_AMD64=9bca2d1c16825f109907a23307628a2f0698fbf99662b73a5cf0b020293072b8
-ARG GH_SHA256_ARM64=b57e8063f18862647c9d22727c32e9da1b963f8bf9db648fe123a6975695640f
+ARG GH_VERSION=2.108.0
+ARG GH_SHA256_AMD64=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+ARG GH_SHA256_ARM64=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
 RUN set -eu; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -44,14 +44,14 @@ RUN set -eu; \
       aarch64) expected="$GH_SHA256_ARM64"; dl_arch="arm64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -LsSf -o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${dl_arch}.tar.gz"; \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${dl_arch}.tar.gz"; \
     echo "${expected}  /tmp/gh.tar.gz" | sha256sum -c -; \
     tar xzf /tmp/gh.tar.gz --strip-components=1 -C /usr/local/; \
     rm -f /tmp/gh.tar.gz
 
-ARG GLAB_VERSION=1.120.0
-ARG GLAB_SHA256_AMD64=4e6c59de9f7ed2f304bf93aad01ea8f8a69584f0450ce90ad696ef81f69c69aa
-ARG GLAB_SHA256_ARM64=c60ebb4cb36f276714847a118845b9b4e69f46a8080c68b21ca63f158722cdea
+ARG GLAB_VERSION=1.140.0
+ARG GLAB_SHA256_AMD64=122d79b077a23cebe169e9fc529b2fb94dcb7591babf9dfd6ece0ef32ef12b3c
+ARG GLAB_SHA256_ARM64=1ba946e3599f9a32ffde4726c11aa9a24e7640ae80c6933a03e754e5600767b5
 RUN set -eu; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -59,14 +59,14 @@ RUN set -eu; \
       aarch64) expected="$GLAB_SHA256_ARM64"; dl_arch="arm64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -LsSf -o /tmp/glab.tar.gz "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${dl_arch}.tar.gz"; \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/glab.tar.gz "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${dl_arch}.tar.gz"; \
     echo "${expected}  /tmp/glab.tar.gz" | sha256sum -c -; \
     tar xzf /tmp/glab.tar.gz -C /usr/local/bin/ bin/glab --strip-components=1; \
     rm -f /tmp/glab.tar.gz
 
-ARG YQ_VERSION=v4.53.3
-ARG YQ_SHA256_AMD64=fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4
-ARG YQ_SHA256_ARM64=578648e463a11c1b6db6010cbf41eafed6bee79466fcffa1bb446672cf7945ea
+ARG YQ_VERSION=v4.55.1
+ARG YQ_SHA256_AMD64=6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
+ARG YQ_SHA256_ARM64=69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9
 RUN set -eu; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -74,14 +74,14 @@ RUN set -eu; \
       aarch64) expected="$YQ_SHA256_ARM64"; dl_arch="arm64" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -LsSf -o /tmp/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${dl_arch}"; \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${dl_arch}"; \
     echo "${expected}  /tmp/yq" | sha256sum -c -; \
     install -m 0755 /tmp/yq /usr/local/bin/yq; \
     rm -f /tmp/yq
 
-ARG RG_VERSION=15.2.0
-ARG RG_SHA256_X86_64=33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c
-ARG RG_SHA256_AARCH64=a740b91c82eaf9914cfedd353572f2791cbe0162c84101ee0951058f4dcbc90d
+ARG RG_VERSION=16.0.0
+ARG RG_SHA256_X86_64=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
+ARG RG_SHA256_AARCH64=0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740
 RUN set -eu; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -89,7 +89,7 @@ RUN set -eu; \
       aarch64) expected="$RG_SHA256_AARCH64"; tarball="ripgrep-${RG_VERSION}-aarch64-unknown-linux-gnu.tar.gz" ;; \
       *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -LsSf -o /tmp/rg.tar.gz "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${tarball}"; \
+    curl --retry 3 --retry-delay 2 --retry-all-errors -LsSf -o /tmp/rg.tar.gz "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${tarball}"; \
     echo "${expected}  /tmp/rg.tar.gz" | sha256sum -c -; \
     mkdir -p /tmp/rg-extract && \
     tar xzf /tmp/rg.tar.gz -C /tmp/rg-extract --strip-components=1 && \
@@ -109,13 +109,24 @@ RUN useradd -m -u 1000 -s /bin/bash opencode
 
 ARG AI_HELPERS_REF=main
 RUN git clone --depth=1 --branch ${AI_HELPERS_REF} \
-    https://github.com/opendatahub-io/ai-helpers /opt/ai-helpers
+    https://github.com/heatmiser/ai-helpers /opt/ai-helpers
 RUN python3 /opt/ai-helpers/scripts/fetch_external_plugins.py /opt/ai-helpers
+# Fail fast if an ai-helpers reorganization breaks skills population.
+# Layout since the upstream merge: plugins/odh-*/skills plus the deprecated
+# odh-ai-helpers umbrella re-exporting all skills as relative symlinks.
+RUN set -eu; \
+    skills_dir=/opt/ai-helpers/plugins/odh-ai-helpers/skills; \
+    test -d "$skills_dir" && test -d /opt/ai-helpers/gems; \
+    broken="$(find "$skills_dir" -mindepth 1 -maxdepth 1 -type l ! -exec test -e {} \; -print | wc -l)"; \
+    test "$broken" -eq 0 || { echo "Broken ai-helpers skill symlinks: $broken" >&2; exit 1; }; \
+    count="$(find -L "$skills_dir" -mindepth 1 -maxdepth 1 -type d | wc -l)"; \
+    test "$count" -ge 70 || { echo "Expected >= 70 ai-helpers skills, found $count" >&2; exit 1; }; \
+    echo "ai-helpers skills OK: $count"
 RUN chown -R opencode:opencode /opt/ai-helpers
 
 RUN mkdir -p /home/opencode/.local/share/opencode /home/opencode/.config/opencode && chown -R opencode:opencode /home/opencode/.local /home/opencode/.config
 
-ARG OPENCODE_VERSION=2.0.28
+ARG OPENCODE_VERSION=2.6.6
 RUN npm install -g "@opencode/cli@${OPENCODE_VERSION}" \
     && opencode --version
 
