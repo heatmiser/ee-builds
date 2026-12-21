@@ -4,7 +4,7 @@ Build directory for the `gemini-ai-helpers` container image.
 
 **User-facing documentation** — usage, tool inventory, and authentication options —
 lives in the
-[ai-helpers repository](https://github.com/opendatahub-io/ai-helpers/tree/main/images/gemini/).
+[ai-helpers repository](https://github.com/heatmiser/ai-helpers/tree/main/images/gemini/).
 
 ## Files
 
@@ -25,7 +25,7 @@ Override the gemini-cli version or ai-helpers branch:
 
 ```bash
 podman build \
-  --build-arg GEMINI_CLI_VERSION=0.53.0 \
+  --build-arg GEMINI_CLI_VERSION=0.74.1 \
   --build-arg AI_HELPERS_REF=main \
   --tag gemini-ai-helpers:dev \
   ee-builds/gemini-ai-helpers/
@@ -35,7 +35,7 @@ podman build \
 
 Changes to this directory trigger the image build workflows automatically:
 
-- **PR** → `pr-image-build.yml` builds and pushes to GHCR
-- **Merge to main** → `push-image-build.yml` builds and pushes to quay.io
+- **PR** → `pr-image-build.yml` builds, verifies and scans; devel publication is held
+- **Merge to main** → `push-image-build.yml` builds and qualifies; Quay publication remains held (only the antigravity pair publishes)
 
 See `.github/workflows/` for details.
