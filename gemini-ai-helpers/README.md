@@ -36,6 +36,8 @@ podman build \
 Changes to this directory trigger the image build workflows automatically:
 
 - **PR** → `pr-image-build.yml` builds, verifies and scans; devel publication is held
-- **Merge to main** → `push-image-build.yml` builds and qualifies; Quay publication remains held (only the antigravity pair publishes)
+- **Merge to main** → `push-gemini-ai-helpers.yml` builds, qualifies and publishes to `quay.io/s4v0/gemini-ai-helpers` (`:latest` + `:<full-source-commit>`) when all checks pass
+
+A manual release is available: dispatch **Prod Image Build (gemini-ai-helpers)** on `main` with `publish_image=true`.
 
 See `.github/workflows/` for details.

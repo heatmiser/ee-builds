@@ -201,7 +201,11 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
             "pr-ee-build.yml": {"build-ee", "build-ocp-ees"},
             "push-ee-build.yml": {"build-ee", "build-ocp-ees"},
             "pr-image-build.yml": {"build-image"},
-            "push-image-build.yml": {"build-image"},
+            "push-antigravity.yml": {"build-image"},
+            "push-codex-ai-helpers.yml": {"build-image"},
+            "push-gemini-ai-helpers.yml": {"build-image"},
+            "push-opencode-ai-helpers.yml": {"build-image"},
+            "push-k8s-launch-kit.yml": {"build-image"},
             "pr-ocp-ee-build.yml": {"prepare", "build"},
             "build-versioned-ocp-ee.yml": {"prepare", "build"},
         }
@@ -233,7 +237,7 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
                     self.assertEqual(len(cleanup), 1)
                     self.assertEqual(cleanup[0]["if"], "always()")
                     initialized += 1
-        self.assertEqual(initialized, 10)
+        self.assertEqual(initialized, 14)
 
     def test_every_regular_ee_publisher_is_explicitly_held(self):
         publishers = []
@@ -445,41 +449,70 @@ class CredentialContainmentWorkflowTests(unittest.TestCase):
         projects = {"antigravity-ai-helpers", "antigravity-preso-helpers",
                     "codex-ai-helpers", "gemini-ai-helpers",
                     "opencode-ai-helpers", "k8s-launch-kit"}
-        for name in ("pr-image-build.yml", "push-image-build.yml"):
+        data = workflow("pr-image-build.yml")
+        choices = data["on"]["workflow_dispatch"]["inputs"]["image_name"]["options"]
+        self.assertEqual(set(choices), projects | {"all"})
+        worker = data["jobs"]["build-image"]
+        self.assertEqual(worker["if"], ("${{ needs.prepare-matrix.outputs.length != '0' && "
+                                        "!(github.event_name == 'workflow_dispatch' && inputs.registry_canary) }}"))
+        builds = [step for step in worker["steps"]
+                  if re.search(r"ci_publication\.py\s+build\b", step.get("run", ""))]
+        self.assertEqual(len(builds), 1)
+        self.assertNotIn("if", builds[0])
+        publishers = [step for step in worker["steps"]
+                      if re.search(r"ci_publication\.py\s+publish\b", step.get("run", ""))]
+        releases = [step for step in worker["steps"]
+                    if re.search(r"ci_image_release\.py\b", step.get("run", ""))]
+        self.assertEqual(len(publishers), 1)
+        self.assertEqual(publishers[0]["if"], "${{ false }}")
+        self.assertEqual(releases, [])
+
+        per_image = {
+            "push-antigravity.yml": ("antigravity-ai-helpers", "antigravity-preso-helpers"),
+            "push-codex-ai-helpers.yml": ("codex-ai-helpers",),
+            "push-gemini-ai-helpers.yml": ("gemini-ai-helpers",),
+            "push-opencode-ai-helpers.yml": ("opencode-ai-helpers",),
+        }
+        for name, images in per_image.items():
             data = workflow(name)
             with self.subTest(workflow=name):
-                choices = data["on"]["workflow_dispatch"]["inputs"]["image_name"]["options"]
-                self.assertEqual(set(choices), projects | {"all"})
                 worker = data["jobs"]["build-image"]
-                expected = "${{ needs.prepare-matrix.outputs.length != '0' }}"
-                if name == "pr-image-build.yml":
-                    expected = ("${{ needs.prepare-matrix.outputs.length != '0' && "
-                                "!(github.event_name == 'workflow_dispatch' && inputs.registry_canary) }}")
-                self.assertEqual(worker["if"], expected)
+                self.assertEqual(worker["if"], "${{ needs.prepare-matrix.outputs.length != '0' }}")
                 builds = [step for step in worker["steps"]
                           if re.search(r"ci_publication\.py\s+build\b", step.get("run", ""))]
                 self.assertEqual(len(builds), 1)
                 self.assertNotIn("if", builds[0])
-                publishers = [step for step in worker["steps"]
-                              if re.search(r"ci_publication\.py\s+publish\b", step.get("run", ""))]
+                self.assertEqual([step for step in worker["steps"]
+                                  if re.search(r"ci_publication\.py\s+publish\b", step.get("run", ""))], [])
                 releases = [step for step in worker["steps"]
                             if re.search(r"ci_image_release\.py\b", step.get("run", ""))]
-                if name == "pr-image-build.yml":
-                    self.assertEqual(len(publishers), 1)
-                    self.assertEqual(publishers[0]["if"], "${{ false }}")
-                    self.assertEqual(releases, [])
+                self.assertEqual(len(releases), 1)
+                if name == "push-antigravity.yml":
+                    condition = ("success() && github.repository == 'heatmiser/ee-builds' && "
+                                 "github.ref == 'refs/heads/main' && "
+                                 "(matrix.image == 'antigravity-ai-helpers' || matrix.image == 'antigravity-preso-helpers') && "
+                                 "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && "
+                                 "inputs.publish_image && inputs.image_name == matrix.image))")
+                    dispatch_choices = data["on"]["workflow_dispatch"]["inputs"]["image_name"]["options"]
+                    self.assertEqual(set(dispatch_choices), {"all", *images})
                 else:
-                    self.assertEqual(publishers, [])
-                    self.assertEqual(len(releases), 1)
-                    self.assertEqual(" ".join(releases[0]["if"].split()),
-                                     "success() && github.repository == 'heatmiser/ee-builds' && "
-                                     "github.ref == 'refs/heads/main' && "
-                                     "(matrix.image == 'antigravity-ai-helpers' || matrix.image == 'antigravity-preso-helpers') && "
-                                     "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && "
-                                     "inputs.publish_image && inputs.image_name == matrix.image))")
-                    option = data["on"]["workflow_dispatch"]["inputs"]["publish_image"]
-                    self.assertEqual((option["type"], option["default"]), ("boolean", "false"))
-                    self.assertEqual(worker["environment"], "deploy")
+                    condition = ("success() && github.repository == 'heatmiser/ee-builds' && "
+                                 "github.ref == 'refs/heads/main' && "
+                                 f"matrix.image == '{images[0]}' && "
+                                 "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && "
+                                 "inputs.publish_image))")
+                self.assertEqual(" ".join(releases[0]["if"].split()), condition)
+                option = data["on"]["workflow_dispatch"]["inputs"]["publish_image"]
+                self.assertEqual((option["type"], option["default"]), ("boolean", "false"))
+                self.assertEqual(worker["environment"], "deploy")
+
+        data = workflow("push-k8s-launch-kit.yml")
+        worker = data["jobs"]["build-image"]
+        self.assertEqual(worker["if"], "${{ needs.prepare-matrix.outputs.length != '0' }}")
+        releases = [step for step in worker["steps"]
+                    if re.search(r"ci_image_release\.py\b", step.get("run", ""))]
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(releases[0]["if"], "${{ false }}")
 
 
 if __name__ == "__main__":

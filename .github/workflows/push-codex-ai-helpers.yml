@@ -1,5 +1,5 @@
 ---
-name: Prod Image Build
+name: Prod Image Build (codex-ai-helpers)
 
 on:
   push:
@@ -10,39 +10,21 @@ on:
       - '.github/scripts/ci_secrets.py'
       - '.github/scripts/ci_image_release.py'
       - '.github/scripts/ci_registry_canary.py'
+      - 'tests/test_ci_secrets.py'
       - 'tests/test_ci_publication.py'
       - 'tests/test_ci_report.py'
-      - 'tests/test_ci_secrets.py'
       - 'tests/test_ci_image_release.py'
       - 'tests/test_ci_registry_canary.py'
       - '.github/workflows/pr-image-build.yml'
-      - '.github/workflows/push-image-build.yml'
-      - 'antigravity-ai-helpers/**'
-      - 'antigravity-preso-helpers/**'
+      - '.github/workflows/push-codex-ai-helpers.yml'
       - 'codex-ai-helpers/**'
-      - 'gemini-ai-helpers/**'
-      - 'opencode-ai-helpers/**'
-      - 'k8s-launch-kit/**'
   workflow_dispatch:
     inputs:
       publish_image:
-        description: Publish Antigravity on manual main runs (main pushes publish automatically)
+        description: Publish codex-ai-helpers on manual main runs (main pushes publish automatically)
         required: false
         type: boolean
         default: false
-      image_name:
-        description: 'Plain-container project to build, or all'
-        required: true
-        type: choice
-        default: gemini-ai-helpers
-        options:
-          - all
-          - antigravity-ai-helpers
-          - antigravity-preso-helpers
-          - codex-ai-helpers
-          - gemini-ai-helpers
-          - opencode-ai-helpers
-          - k8s-launch-kit
 
 permissions:
   contents: read
@@ -63,13 +45,14 @@ jobs:
           persist-credentials: false
 
       - name: Reject invalid publication requests before selecting builds
-        run: python3 .github/scripts/ci_image_release.py --check-request
+        run: python3 .github/scripts/ci_image_release.py --check-request --project codex-ai-helpers
 
       - name: Validate event and select images
         id: select
         run: |
           python3 .github/scripts/ci_publication.py prepare \
-            --channel production --output "$RUNNER_TEMP/plain-image-selection"
+            --channel production --select-project codex-ai-helpers \
+            --output "$RUNNER_TEMP/plain-image-selection"
 
   build-image:
     needs: prepare-matrix
@@ -88,7 +71,7 @@ jobs:
       - name: Initialize job registry authentication
         shell: bash
         run: |
-          printf 'REGISTRY_AUTH_FILE=%s/ee-auth-push-image-build-build-image.json\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'REGISTRY_AUTH_FILE=%s/ee-auth-push-codex-ai-helpers-build-image.json\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - name: Checkout selected source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -136,10 +119,9 @@ jobs:
         timeout-minutes: 30
         if: >-
           success() && github.repository == 'heatmiser/ee-builds' && github.ref == 'refs/heads/main' &&
-          (matrix.image == 'antigravity-ai-helpers' || matrix.image == 'antigravity-preso-helpers') &&
+          matrix.image == 'codex-ai-helpers' &&
           (github.event_name == 'push' ||
-           (github.event_name == 'workflow_dispatch' && inputs.publish_image &&
-            inputs.image_name == matrix.image))
+           (github.event_name == 'workflow_dispatch' && inputs.publish_image))
         env:
           CI_SECRET_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI_SECRET_QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
@@ -179,5 +161,3 @@ jobs:
       - name: Remove job registry authentication
         if: always()
         run: python3 .github/scripts/ci_secrets.py cleanup-auth
-
-...

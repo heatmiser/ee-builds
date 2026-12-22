@@ -1,0 +1,122 @@
+---
+name: Prod Image Build (k8s-launch-kit)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/ci_publication.py'
+      - '.github/scripts/ci_report.py'
+      - '.github/scripts/ci_secrets.py'
+      - 'tests/test_ci_secrets.py'
+      - 'tests/test_ci_publication.py'
+      - 'tests/test_ci_report.py'
+      - '.github/workflows/pr-image-build.yml'
+      - '.github/workflows/push-k8s-launch-kit.yml'
+      - 'k8s-launch-kit/**'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      length: ${{ steps.select.outputs.length }}
+      commit: ${{ steps.select.outputs.commit }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Validate event and select images
+        id: select
+        run: |
+          python3 .github/scripts/ci_publication.py prepare \
+            --channel production --select-project k8s-launch-kit \
+            --output "$RUNNER_TEMP/plain-image-selection"
+
+  build-image:
+    needs: prepare-matrix
+    if: ${{ needs.prepare-matrix.outputs.length != '0' }}
+    runs-on: ubuntu-latest
+    environment: deploy
+    # Serialize builds for this image only. Never interrupt a push.
+    concurrency:
+      group: plain-image-production-${{ matrix.image }}
+      cancel-in-progress: false
+    timeout-minutes: 90
+    strategy:
+      matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
+      fail-fast: false
+    steps:
+      - name: Initialize job registry authentication
+        shell: bash
+        run: |
+          printf 'REGISTRY_AUTH_FILE=%s/ee-auth-push-k8s-launch-kit-build-image.json\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Checkout selected source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.prepare-matrix.outputs.commit }}
+          persist-credentials: false
+
+      - name: Build, verify and scan image
+        env:
+          CI_SECRET_QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+          CI_SECRET_QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          IMAGE_PROJECT: ${{ matrix.image }}
+          CI_SECRET_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/scripts/ci_publication.py build \
+            --project "$IMAGE_PROJECT" --channel production \
+            --output "$RUNNER_TEMP/plain-image-$IMAGE_PROJECT"
+
+      - name: Check exact public files for credential values
+        id: secret_files_0
+        env:
+          CI_SECRET_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_SECRET_QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+          CI_SECRET_QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+        run: |
+          python3 .github/scripts/ci_secrets.py files \
+            "${{ runner.temp }}/plain-image-${{ matrix.image }}/public/receipt.json" \
+            "${{ runner.temp }}/plain-image-${{ matrix.image }}/public/report.txt" \
+            "${{ runner.temp }}/plain-image-${{ matrix.image }}/public/SHA256SUMS"
+
+      - name: Upload build artifact
+        if: success() && steps.secret_files_0.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-checks-${{ matrix.image }}
+          path: |
+            ${{ runner.temp }}/plain-image-${{ matrix.image }}/public/receipt.json
+            ${{ runner.temp }}/plain-image-${{ matrix.image }}/public/report.txt
+            ${{ runner.temp }}/plain-image-${{ matrix.image }}/public/SHA256SUMS
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish inspected image after hosted qualification
+        # Build execution is enabled. Publication remains separately held.
+        if: ${{ false }}
+        env:
+          CI_SECRET_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_SECRET_QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+          CI_SECRET_QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          IMAGE_PROJECT: ${{ matrix.image }}
+          REGISTRY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        run: |
+          python3 .github/scripts/ci_image_release.py \
+            --project "$IMAGE_PROJECT" \
+            --build-output "$RUNNER_TEMP/plain-image-$IMAGE_PROJECT" \
+            --output "$RUNNER_TEMP/image-release-$IMAGE_PROJECT"
+
+      - name: Remove job registry authentication
+        if: always()
+        run: python3 .github/scripts/ci_secrets.py cleanup-auth

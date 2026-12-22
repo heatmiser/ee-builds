@@ -1,4 +1,4 @@
-"""Offline Antigravity release contracts; registry and engine commands are mocked."""
+"""Offline image release contracts; registry and engine commands are mocked."""
 import base64
 import contextlib
 import io
@@ -427,6 +427,42 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(release.main(), 0)
         publish.assert_not_called()
 
+    def test_single_image_workflows_select_via_project_fallback(self):
+        # Per-image push workflows carry no image_name input; the fixed
+        # --project argument supplies the manual release selection.
+        for image in ('codex-ai-helpers', 'gemini-ai-helpers', 'opencode-ai-helpers'):
+            self.event_data['inputs'] = {'publish_image': 'true'}
+            self.write_event()
+            with self.subTest(image=image):
+                self.assertIsNotNone(release.selection(project=image))
+                with self.assertRaises(release.ci.PublicError):
+                    release.selection()
+        self.event_data['inputs'] = {'publish_image': 'true', 'image_name': release.PROJECT}
+        self.write_event()
+        with self.assertRaises(release.ci.PublicError):
+            release.selection(project='codex-ai-helpers')
+
+    def test_runtime_uses_each_projects_cli_binary_from_image_yaml(self):
+        calls = []
+        with patch.object(release.ci, 'captured',
+                          side_effect=lambda stage, argv, *a, **k: calls.append((stage, argv))):
+            for image, binary in (('codex-ai-helpers', 'codex'), ('gemini-ai-helpers', 'gemini'),
+                                  ('opencode-ai-helpers', 'opencode')):
+                calls.clear()
+                release.runtime('sha256:' + 'a' * 64, self.work, project=image)
+                self.assertEqual([s for s, _ in calls], ['runtime-' + binary, 'runtime-tools'])
+                entrypoint = calls[0][1][calls[0][1].index('--entrypoint') + 1]
+                self.assertEqual((entrypoint, calls[0][1][-1]), (binary, '--version'))
+                self.assertNotIn('AGY_HEADLESS=1', calls[0][1])
+            calls.clear()
+            release.runtime('sha256:' + 'a' * 64, self.work, project='antigravity-ai-helpers')
+            self.assertEqual([s for s, _ in calls], ['runtime-agy', 'runtime-tools'])
+            self.assertIn('AGY_HEADLESS=1', calls[0][1])
+        with patch.object(release.ci, 'captured',
+                          side_effect=lambda stage, argv, *a, **k: calls.append((stage, argv))), \
+                self.assertRaises(release.ci.PublicError):
+            release.runtime('sha256:' + 'a' * 64, self.work, project='k8s-launch-kit')
+
     def test_preso_project_allowlisted_with_runtime_preso_and_other_images_rejected(self):
         self.event_data['inputs'] = {'publish_image': 'true', 'image_name': 'antigravity-preso-helpers'}
         self.write_event()
@@ -441,18 +477,24 @@ class ReleaseTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    PUBLISHING_WORKFLOWS = ("push-antigravity.yml", "push-codex-ai-helpers.yml",
+                            "push-gemini-ai-helpers.yml", "push-opencode-ai-helpers.yml")
+
     def test_release_artifact_exact_paths_and_offline_path_filters(self):
-        workflow = yaml.load((ROOT / '.github/workflows/push-image-build.yml').read_text(), Loader=yaml.BaseLoader)
-        job = workflow['jobs']['build-image']
-        publisher = next(s for s in job['steps'] if s.get('id') == 'release')
-        self.assertEqual(publisher['timeout-minutes'], '30')
-        self.assertEqual(set(publisher['env']), {'CI_SECRET_GITHUB_TOKEN', 'CI_SECRET_QUAY_PASSWORD',
-                         'CI_SECRET_QUAY_USERNAME', 'IMAGE_PROJECT', 'REGISTRY_USERNAME', 'REGISTRY_PASSWORD'})
-        upload = next(s for s in job['steps'] if s.get('name') == 'Upload verified release identity')
-        self.assertEqual({p.rsplit('/', 1)[-1] for p in upload['with']['path'].splitlines()},
-                         {'SUMMARY.json', 'SHA256SUMS'})
-        self.assertIn("steps.release.outcome == 'success'", upload['if'])
-        self.assertNotIn('*', upload['with']['path'])
+        for filename in self.PUBLISHING_WORKFLOWS:
+            with self.subTest(workflow=filename):
+                workflow = yaml.load((ROOT / '.github/workflows' / filename).read_text(), Loader=yaml.BaseLoader)
+                job = workflow['jobs']['build-image']
+                publisher = next(s for s in job['steps'] if s.get('id') == 'release')
+                self.assertEqual(publisher['timeout-minutes'], '30')
+                self.assertEqual(set(publisher['env']), {'CI_SECRET_GITHUB_TOKEN', 'CI_SECRET_QUAY_PASSWORD',
+                                                         'CI_SECRET_QUAY_USERNAME', 'IMAGE_PROJECT',
+                                                         'REGISTRY_USERNAME', 'REGISTRY_PASSWORD'})
+                upload = next(s for s in job['steps'] if s.get('name') == 'Upload verified release identity')
+                self.assertEqual({p.rsplit('/', 1)[-1] for p in upload['with']['path'].splitlines()},
+                                 {'SUMMARY.json', 'SHA256SUMS'})
+                self.assertIn("steps.release.outcome == 'success'", upload['if'])
+                self.assertNotIn('*', upload['with']['path'])
         offline = yaml.load((ROOT / '.github/workflows/test-ocp-ee.yml').read_text(), Loader=yaml.BaseLoader)
         paths = offline['on']['pull_request']['paths']
         self.assertIn('.github/scripts/ci_image_release.py', paths)
