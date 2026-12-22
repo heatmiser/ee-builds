@@ -22,7 +22,8 @@ qualification procedures.
 |---|---|---|
 | Active EE definitions | Eligible for supported CI selection; actual jobs depend on event and matrix | EE publication steps remain disabled |
 | Retained EE examples | Preserved as source; excluded from supported CI builds | Rejected until reviewed re-enablement |
-| Five plain-container projects | Selectable in their own development/production build workflows | Registry publication remains disabled |
+| Four `*-ai-helpers` publishers | Each owns a dedicated per-image production workflow; PR qualification stays shared | Publish to Quay on qualifying main pushes or explicit manual opt-in |
+| `k8s-launch-kit` | Owns a dedicated build-only production workflow | Registry publication remains disabled |
 | Independent OpenShift routes | PR/exact-release workers consume a prepared published-base digest | Registry publication remains disabled |
 | Two legacy dependent OpenShift jobs | Held because they require a base published by the same workflow | No older-base substitution |
 
@@ -132,7 +133,11 @@ repository secrets and the job's ephemeral GitHub token.
 | `pr-ocp-ee-build.yml` | Matching same-repository PR; independent published-base qualification | `test` | Held |
 | `build-versioned-ocp-ee.yml` | Manual exact-release selection | `deploy` | Held |
 | `pr-image-build.yml` | Matching same-repository PR or manual plain-image selection | `test` | Held |
-| `push-image-build.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Held |
+| `push-antigravity.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Publishes the antigravity pair |
+| `push-codex-ai-helpers.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Publishes codex |
+| `push-gemini-ai-helpers.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Publishes gemini |
+| `push-opencode-ai-helpers.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Publishes opencode |
+| `push-k8s-launch-kit.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Held |
 
 A topic-branch push with an open PR can trigger PR workflows on synchronization.
 Review their execution scope before pushing; draft status does not suppress the
@@ -253,31 +258,44 @@ separate hosted qualification; offline tests do not establish registry behavior.
 
 ### Select a project
 
-All five projects are selectable in **Devel Image Build** and **Prod Image Build**:
+All six plain-container projects are selectable in **Devel Image Build** for
+PR qualification and manual development builds:
 
 - `antigravity-ai-helpers`
+- `antigravity-preso-helpers`
 - `codex-ai-helpers`
 - `gemini-ai-helpers`
 - `opencode-ai-helpers`
 - `k8s-launch-kit`
 
-1. Select the appropriate development or production workflow.
-2. Select **Run workflow**.
-3. Choose an `image_name` or `all`.
+Production builds run in dedicated per-image push workflows:
+
+- **Prod Image Build (antigravity)** (`.github/workflows/push-antigravity.yml`)
+  builds and publishes the antigravity pair.
+- **Prod Image Build (codex-ai-helpers)**, **(gemini-ai-helpers)** and
+  **(opencode-ai-helpers)** each build and publish exactly their own image.
+- **Prod Image Build (k8s-launch-kit)** builds and qualifies only; its
+  publish step is explicitly held.
+
+Each per-image workflow's `paths:` trigger mirrors its selection: its own
+image directory, shared build/inspection code, and its own workflow file.
+Shared code changes therefore trigger every workflow, with each building only
+its own image.
 
 | Selection rule | Behavior |
 |---|---|
-| Development event | Same-repository PR or manual dispatch |
-| Production event | Main-branch push or manual dispatch from main |
+| Development event | Same-repository PR or manual dispatch with `image_name` |
+| Production event | Main-branch push or manual dispatch from main with `publish_image` |
 | Checkout | Must match the event's exact commit |
 | Normal changes | Select affected images |
-| Shared build/report helper or either image workflow changes | Select all five images |
+| Shared build/report helper or any image workflow change | Triggers every per-image workflow (each builds its own image) |
 | Push comparison | Uses the event's before/after commits, including pushes containing multiple commits |
 | Empty matrix | Build jobs skip under their nonempty-matrix conditions |
 
-Builds and artifact inspection can run while registry publication remains disabled.
-Enabling publication requires hosted qualification and reviewed job/token permissions
-appropriate to the registry; current build jobs need only repository read access.
+Builds and artifact inspection run in every workflow. The four `*-ai-helpers`
+workflows publish after hosted qualification on qualifying main pushes or an
+explicit manual `publish_image` opt-in; `k8s-launch-kit` publishes nothing
+while its publisher step remains held.
 
 ### Build and inspect before preparing public files
 

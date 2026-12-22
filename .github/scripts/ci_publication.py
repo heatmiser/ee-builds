@@ -30,6 +30,9 @@ ROOT = Path(__file__).resolve().parents[2]
 IMAGES = ("antigravity-ai-helpers", "antigravity-preso-helpers",
           "codex-ai-helpers", "gemini-ai-helpers",
           "opencode-ai-helpers", "k8s-launch-kit")
+# Images whose publication is wired through ci_image_release.py. k8s-launch-kit
+# builds and qualifies but its publisher remains separately held.
+PUBLISHERS = frozenset(IMAGES) - {"k8s-launch-kit"}
 PUBLIC_FILES = {"receipt.json", "report.txt", "SHA256SUMS"}
 MAX_FILE = 2 * 1024**3
 MAX_TOTAL = 16 * 1024**3
@@ -162,34 +165,54 @@ def context(channel):
             "repository": repository, "event": name}
 
 
-def prepare(channel, private):
+def prepare(channel, private, select_projects=None):
     data = context(channel)
     head = captured("source", ["git", "rev-parse", "HEAD"], private, cwd=ROOT).read_text().strip()
     require(head == data["commit"], "Checkout differs from requested source")
+    if select_projects:
+        # Per-image workflows constrain selection to their own projects.
+        select_projects = list(dict.fromkeys(select_projects))
+        for name in select_projects:
+            project_name(name)
     if data["event"] == "workflow_dispatch":
         event = read_json(Path(os.environ["GITHUB_EVENT_PATH"]))
         selected = event.get("inputs", {}).get("image_name", "")
-        images = list(IMAGES) if selected == "all" else [project_name(selected)]
+        if select_projects:
+            if selected and selected != "all":
+                require(selected in select_projects, "Manual selection must match this workflow's project")
+                images = [selected]
+            else:
+                images = list(select_projects)
+        else:
+            images = list(IMAGES) if selected == "all" else [project_name(selected)]
     else:
         before = data["before"]
         argv = (["git", "ls-tree", "-r", "--name-only", head] if before == "0" * 40
                 else ["git", "diff", "--name-only", before, head])
         paths = captured("changed-paths", argv, private, cwd=ROOT).read_text().splitlines()
         shared = {".github/scripts/ci_publication.py", ".github/scripts/ci_report.py",
-                  ".github/workflows/pr-image-build.yml", ".github/workflows/push-image-build.yml",
+                  ".github/workflows/pr-image-build.yml",
                   ".github/scripts/ci_secrets.py", "tests/test_ci_secrets.py",
                   "tests/test_ci_publication.py", "tests/test_ci_report.py"}
-        # The canary module supplies the isolated Podman store used by release.
+        # The canary module supplies the isolated Podman store used by release;
+        # release code gates every publisher; each push workflow file gates its own image.
         scoped = {
-            ".github/scripts/ci_image_release.py": {"antigravity-ai-helpers", "antigravity-preso-helpers"},
-            "tests/test_ci_image_release.py": {"antigravity-ai-helpers", "antigravity-preso-helpers"},
+            ".github/scripts/ci_image_release.py": set(PUBLISHERS),
+            "tests/test_ci_image_release.py": set(PUBLISHERS),
             ".github/scripts/ci_registry_canary.py": {"antigravity-ai-helpers", "antigravity-preso-helpers", "codex-ai-helpers"},
             "tests/test_ci_registry_canary.py": {"antigravity-ai-helpers", "antigravity-preso-helpers", "codex-ai-helpers"},
+            ".github/workflows/push-antigravity.yml": {"antigravity-ai-helpers", "antigravity-preso-helpers"},
+            ".github/workflows/push-codex-ai-helpers.yml": {"codex-ai-helpers"},
+            ".github/workflows/push-gemini-ai-helpers.yml": {"gemini-ai-helpers"},
+            ".github/workflows/push-opencode-ai-helpers.yml": {"opencode-ai-helpers"},
+            ".github/workflows/push-k8s-launch-kit.yml": {"k8s-launch-kit"},
         }
         affected = {name for name in IMAGES if any(p.startswith(name + "/") for p in paths)}
         for path in paths:
             affected.update(scoped.get(path, ()))
         images = list(IMAGES) if shared.intersection(paths) else sorted(affected)
+        if select_projects:
+            images = [name for name in select_projects if name in images]
     for image in images:
         project_name(image)
     return {"matrix": {"include": [{"image": name} for name in images]}, "commit": head}
@@ -652,12 +675,13 @@ def main():
     parser.add_argument("command", choices=("prepare", "build", "publish"))
     parser.add_argument("--channel", required=True, choices=("devel", "production"))
     parser.add_argument("--project")
+    parser.add_argument("--select-project", action="append", dest="select_projects")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "prepare":
             private = new_private(args.output)
-            result = prepare(args.channel, private)
+            result = prepare(args.channel, private, select_projects=args.select_projects)
             with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
                 stream.write("matrix=" + json.dumps(result["matrix"]) + "\n")
                 stream.write("length=" + str(len(result["matrix"]["include"])) + "\n")

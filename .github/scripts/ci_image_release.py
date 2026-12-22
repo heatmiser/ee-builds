@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit Antigravity Quay release with independent registry verification.
+"""Explicit checked Quay release with independent registry verification.
 
 Post-push failures may leave tags live. Raw diagnostics and publication evidence
 remain runner-private; only checked success metadata is uploadable.
@@ -17,13 +17,15 @@ from ci_registry_canary import store
 
 REPOSITORY = "heatmiser/ee-builds"
 PROJECT = "antigravity-ai-helpers"
-PROJECTS = frozenset({"antigravity-ai-helpers", "antigravity-preso-helpers"})
+PROJECTS = frozenset({"antigravity-ai-helpers", "antigravity-preso-helpers",
+                      "codex-ai-helpers", "gemini-ai-helpers", "opencode-ai-helpers"})
 DESTINATION = "quay.io/s4v0/" + PROJECT
 PHASES = frozenset({"validation", "setup", "publication", "resolve-store", "tag-resolution",
                     "pull-store", "digest-pull", "identity", "runtime", "layers", "diagnostics", "summary"})
 OPERATIONS = frozenset({"source", "release-head", "image-id", "login", "push-0", "push-1", "store-graphroot",
                         "store-runroot", "rootless", "resolve-tag-0", "resolve-tag-1", "tag-digests-0",
-                        "tag-digests-1", "pull-digest", "runtime-agy", "runtime-tools", "runtime-preso", "export"})
+                        "tag-digests-1", "pull-digest", "runtime-agy", "runtime-tools", "runtime-preso",
+                        "runtime-codex", "runtime-gemini", "runtime-opencode", "export"})
 REASONS = {
     "Inspected image or public evidence changed; publication denied": "inspection-binding-changed",
     "Known credential found; publication denied": "credential-detected",
@@ -64,15 +66,17 @@ def selection(*, optional=False, project=None):
     name = os.environ.get("GITHUB_EVENT_NAME")
     inputs = event.get("inputs", {})
     if project is not None:
-        ci.require(project in PROJECTS, "Require allowlisted Antigravity release project")
+        ci.require(project in PROJECTS, "Require allowlisted release project")
     if name == "workflow_dispatch":
         requested = inputs.get("publish_image", "false")
         ci.require(requested in ("true", "false"), "Invalid publication input")
         if optional and requested == "false":
             return None
-        selected = inputs.get("image_name")
+        # Per-image workflows carry no image_name input; the fixed --project
+        # argument supplies the manual release selection instead.
+        selected = inputs.get("image_name") or project
         ci.require(requested == "true" and selected in PROJECTS and (project is None or selected == project),
-                   "Require explicit manual Antigravity release selection")
+                   "Require explicit manual release selection")
     else:
         ci.require(name == "push" and not inputs, "Require main push or explicit manual release")
     ci.require(os.environ.get("GITHUB_REF") == "refs/heads/main"
@@ -85,7 +89,7 @@ def selection(*, optional=False, project=None):
 
 
 def validate(build_output, project=PROJECT):
-    ci.require(project in PROJECTS, "Require allowlisted Antigravity release project")
+    ci.require(project in PROJECTS, "Require allowlisted release project")
     data = selection(project=project)
     names = ("QUAY_USERNAME", "QUAY_PASSWORD", "GITHUB_TOKEN")
     ci.require(all(os.environ.get("CI_SECRET_" + name) for name in names)
@@ -116,16 +120,22 @@ def login(private):
 
 
 def runtime(identity, private, project=PROJECT):
+    # Per-project CLI spot check, mirroring ci_report's image.yaml contract.
+    config = ci.ROOT / project / "image.yaml"
+    ci.require(config.is_file() and not config.is_symlink(), "Release runtime check requires image metadata")
+    match = re.findall(r"(?m)^cli_binary:[ \t]*([A-Za-z][A-Za-z0-9_-]{0,63})[ \t]*$", config.read_text())
+    ci.require(len(match) == 1, "Release runtime check requires a single cli_binary")
     checks = [
-        ("agy", ["--entrypoint", "agy", identity, "--version"]),
+        (match[0], ["--entrypoint", match[0], identity, "--version"]),
         ("tools", ["--entrypoint", "sh", identity, "-c", ci.ci_report.TOOL_CHECK]),
     ]
     if project == "antigravity-preso-helpers":
         checks.append(("preso", ["--entrypoint", "/usr/local/bin/preso-smoke-check.sh", identity]))
+    env = (["-e", "AGY_HEADLESS=1", "-e", "AGY_TRUST_WORKSPACE=true"]
+           if project in ("antigravity-ai-helpers", "antigravity-preso-helpers") else [])
     for stage, command in checks:
         ci.captured("runtime-" + stage,
-                    ["podman", "run", "--rm", "--pull=never", "--network=none",
-                     "-e", "AGY_HEADLESS=1", "-e", "AGY_TRUST_WORKSPACE=true", *command],
+                    ["podman", "run", "--rm", "--pull=never", "--network=none", *env, *command],
                     private, timeout=120)
 
 
@@ -233,7 +243,7 @@ def run(build_output, output, *, project=PROJECT, diagnostic=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-request", action="store_true")
-    parser.add_argument("--project", default=PROJECT)
+    parser.add_argument("--project")
     parser.add_argument("--build-output", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -242,14 +252,14 @@ def main():
     try:
         if args.check_request:
             ci.require(args.build_output is None and args.output is None, "Invalid request-check arguments")
-            selection(optional=True)
+            selection(optional=True, project=args.project)
             print("Image publication request checked")
         else:
             ci.require(args.build_output is not None and args.output is not None, "Release paths required")
-            run(args.build_output, args.output, project=args.project, diagnostic=diagnostic)
-            print("Antigravity release verified; checked digest summary retained")
+            run(args.build_output, args.output, project=args.project or PROJECT, diagnostic=diagnostic)
+            print("Image release verified; checked digest summary retained")
     except Exception as error:
-        message = "Antigravity release incomplete; publication may have occurred; raw details suppressed"
+        message = "Image release incomplete; publication may have occurred; raw details suppressed"
         try:
             detail = json.dumps(failure_metadata(error, diagnostic.get("phase")), sort_keys=True)
             ci_secrets.inspect_bytes(detail)

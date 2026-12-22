@@ -31,19 +31,22 @@ podman build \
 
 Changes anywhere in this directory select only this image for build, runtime and
 supplied-credential checks. PR builds use the `test` environment and never publish.
-After merge, **Prod Image Build** uses `deploy` and automatically publishes
-Antigravity if all its build and inspection checks pass. Unrelated image jobs do
-not gate its publisher. Other plain-image and EE ordinary publishers remain held.
+After merge, **Prod Image Build (antigravity)** — `push-antigravity.yml` — uses
+`deploy` and automatically publishes the Antigravity pair if all its build and
+inspection checks pass. Unrelated image jobs do not gate its publisher; each
+publishable image owns its own push workflow. `k8s-launch-kit` and all ordinary
+EE publishers remain held.
 
-Shared build/inspection code changes select all five plain images for regression
-coverage. Antigravity release-code changes select Antigravity; isolated-store
-helper changes select Antigravity and the Codex canary consumer. EE directories
-are handled by the separate EE workflows.
+Shared build/inspection code changes trigger every per-image workflow for
+regression coverage. Release-code changes select every publisher; isolated-store
+helper changes select the Antigravity pair and the Codex canary consumer. EE
+directories are handled by the separate EE workflows.
 
-A manual release remains available: dispatch **Prod Image Build** in
-`heatmiser/ee-builds` on `main`, select `image_name=antigravity-ai-helpers`, and set
-`publish_image=true`. Manual runs default to build-only; selecting `all` or another
-image cannot enable publication. Production jobs serialize per image without
+A manual release remains available: dispatch **Prod Image Build (antigravity)** in
+`heatmiser/ee-builds` on `main`, select `image_name=antigravity-ai-helpers` (or
+`antigravity-preso-helpers`), and set `publish_image=true`. Manual runs default
+to build-only; `image_name=all` cannot enable publication. Production jobs
+serialize per image without
 canceling an active publication. Before publishing, a live main-ref check rejects
 superseded source commits, including old reruns. Retry from current main if that
 check fails. Running publication is not canceled by a subsequent merge.

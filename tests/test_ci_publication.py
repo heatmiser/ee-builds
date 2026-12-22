@@ -602,13 +602,13 @@ class ImageSelectionTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.dict(os.environ, self.environment).start()
 
-    def prepare(self, channel="devel", paths=None):
+    def prepare(self, channel="devel", paths=None, select_projects=None):
         def captured(stage, argv, private, **kwargs):
             path = self.work / (stage + ".txt")
             path.write_text(COMMIT if stage == "source" else "\n".join(paths or []))
             return path
         with patch.object(CI, "captured", side_effect=captured):
-            return CI.prepare(channel, self.work)
+            return CI.prepare(channel, self.work, select_projects=select_projects)
 
     def test_manual_builds_select_every_one_of_the_five_and_all(self):
         for channel in ("devel", "production"):
@@ -647,13 +647,48 @@ class ImageSelectionTests(unittest.TestCase):
         self.push()
         for path in ('.github/scripts/ci_image_release.py', 'tests/test_ci_image_release.py'):
             self.assertEqual(self.prepare("production", [path])["matrix"],
-                             {"include": [{"image": "antigravity-ai-helpers"},
-                                          {"image": "antigravity-preso-helpers"}]})
+                             {"include": [{"image": name} for name in sorted(CI.PUBLISHERS)]})
         for path in ('.github/scripts/ci_registry_canary.py', 'tests/test_ci_registry_canary.py'):
             self.assertEqual(self.prepare("production", [path])["matrix"],
                              {"include": [{"image": "antigravity-ai-helpers"},
                                           {"image": "antigravity-preso-helpers"},
                                           {"image": "codex-ai-helpers"}]})
+        for path, images in (('push-antigravity.yml', ["antigravity-ai-helpers", "antigravity-preso-helpers"]),
+                             ('push-codex-ai-helpers.yml', ["codex-ai-helpers"]),
+                             ('push-gemini-ai-helpers.yml', ["gemini-ai-helpers"]),
+                             ('push-opencode-ai-helpers.yml', ["opencode-ai-helpers"]),
+                             ('push-k8s-launch-kit.yml', ["k8s-launch-kit"])):
+            self.assertEqual(self.prepare("production", [f".github/workflows/{path}"])["matrix"],
+                             {"include": [{"image": name} for name in images]})
+
+    def test_select_projects_constrain_push_and_dispatch_selection(self):
+        self.push()
+        self.assertEqual(self.prepare("production", [".github/scripts/ci_publication.py"],
+                                      select_projects=["codex-ai-helpers"])["matrix"],
+                         {"include": [{"image": "codex-ai-helpers"}]})
+        self.assertEqual(self.prepare("production", ["gemini-ai-helpers/Containerfile"],
+                                      select_projects=["codex-ai-helpers"])["matrix"], {"include": []})
+        self.assertEqual(self.prepare("production", ["antigravity-ai-helpers/Containerfile"],
+                                      select_projects=["antigravity-ai-helpers",
+                                                       "antigravity-preso-helpers"])["matrix"],
+                         {"include": [{"image": "antigravity-ai-helpers"}]})
+        for image in ("aws-ee", "../codex-ai-helpers", "codex-ai-helpers; echo canary"):
+            with self.subTest(image=image), self.assertRaises(CI.PublicError):
+                self.prepare("production", ["codex-ai-helpers/Containerfile"], select_projects=[image])
+        # Per-image workflow dispatch carries no image_name input.
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        self.event.write_text(json.dumps({"inputs": {}}))
+        self.assertEqual(self.prepare("production", select_projects=["gemini-ai-helpers"])["matrix"],
+                         {"include": [{"image": "gemini-ai-helpers"}]})
+        self.event.write_text(json.dumps({"inputs": {"image_name": "all"}}))
+        self.assertEqual(self.prepare("production", select_projects=["gemini-ai-helpers"])["matrix"],
+                         {"include": [{"image": "gemini-ai-helpers"}]})
+        self.event.write_text(json.dumps({"inputs": {"image_name": "gemini-ai-helpers"}}))
+        self.assertEqual(self.prepare("production", select_projects=["gemini-ai-helpers"])["matrix"],
+                         {"include": [{"image": "gemini-ai-helpers"}]})
+        self.event.write_text(json.dumps({"inputs": {"image_name": "codex-ai-helpers"}}))
+        with self.assertRaises(CI.PublicError):
+            self.prepare("production", select_projects=["gemini-ai-helpers"])
 
     def test_ee_changes_do_not_select_any_plain_image(self):
         self.push()
@@ -680,63 +715,89 @@ class ImageSelectionTests(unittest.TestCase):
             self.assertEqual(CI.main(), 1)
         self.assertNotIn(SECRET, stderr.getvalue())
 
-    def test_workflows_enable_builds_hold_publication_and_offer_all_five(self):
-        for filename in ("pr-image-build.yml", "push-image-build.yml"):
-            workflow = yaml.load((ROOT / ".github/workflows" / filename).read_text(), Loader=yaml.BaseLoader)
-            self.assertEqual(workflow["permissions"], {"contents": "read"})
-            choices = workflow["on"]["workflow_dispatch"]["inputs"]["image_name"]["options"]
-            self.assertEqual(set(choices), {"all", *CI.IMAGES})
-            job = workflow["jobs"]["build-image"]
-            self.assertIn("outputs.length != '0'", job["if"])
-            build = next(s for s in job["steps"] if s["name"] == "Build, verify and scan image")
-            self.assertIn("ci_publication.py build", build["run"])
-            upload = next(s for s in job["steps"] if s["name"] == "Upload build artifact")
-            self.assertIn("steps.secret_files_0.outcome == 'success'", upload["if"])
-            paths = upload["with"]["path"].splitlines()
-            self.assertEqual({p.rsplit("/", 1)[1] for p in paths}, CI.PUBLIC_FILES)
-            self.assertTrue(all("/public/" in p and "*" not in p for p in paths))
-            publish = next(s for s in job["steps"] if s["name"] == "Publish inspected image after hosted qualification")
-            if filename == "pr-image-build.yml":
-                self.assertEqual(publish["if"], "${{ false }}")
-            else:
-                self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["publish_image"]["default"], "false")
-                for condition in ("success()", "github.event_name == 'push'", "github.event_name == 'workflow_dispatch'", "inputs.publish_image",
-                                  "github.repository == 'heatmiser/ee-builds'", "github.ref == 'refs/heads/main'",
-                                  "inputs.image_name == matrix.image",
-                                  "matrix.image == 'antigravity-ai-helpers'",
-                                  "matrix.image == 'antigravity-preso-helpers'"):
-                    self.assertIn(condition, publish["if"])
-                self.assertIn("ci_image_release.py", publish["run"])
-                self.assertEqual(job["environment"], "deploy")
+    PUSH_WORKFLOWS = {
+        "push-antigravity.yml": ("antigravity-ai-helpers", "antigravity-preso-helpers"),
+        "push-codex-ai-helpers.yml": ("codex-ai-helpers",),
+        "push-gemini-ai-helpers.yml": ("gemini-ai-helpers",),
+        "push-opencode-ai-helpers.yml": ("opencode-ai-helpers",),
+        "push-k8s-launch-kit.yml": ("k8s-launch-kit",),
+    }
+
+    def test_workflows_enable_builds_and_gate_publication_per_image(self):
+        workflow = yaml.load((ROOT / ".github/workflows/pr-image-build.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        choices = workflow["on"]["workflow_dispatch"]["inputs"]["image_name"]["options"]
+        self.assertEqual(set(choices), {"all", *CI.IMAGES})
+        for filename, images in self.PUSH_WORKFLOWS.items():
+            with self.subTest(workflow=filename):
+                workflow = yaml.load((ROOT / ".github/workflows" / filename).read_text(), Loader=yaml.BaseLoader)
+                self.assertEqual(workflow["permissions"], {"contents": "read"})
+                job = workflow["jobs"]["build-image"]
+                self.assertIn("outputs.length != '0'", job["if"])
+                build = next(s for s in job["steps"] if s["name"] == "Build, verify and scan image")
+                self.assertIn("ci_publication.py build", build["run"])
+                upload = next(s for s in job["steps"] if s["name"] == "Upload build artifact")
+                self.assertIn("steps.secret_files_0.outcome == 'success'", upload["if"])
+                paths = upload["with"]["path"].splitlines()
+                self.assertEqual({p.rsplit("/", 1)[1] for p in paths}, CI.PUBLIC_FILES)
+                self.assertTrue(all("/public/" in p and "*" not in p for p in paths))
+                publish = next(s for s in job["steps"]
+                               if s["name"] == "Publish inspected image after hosted qualification")
                 early = workflow["jobs"]["prepare-matrix"]["steps"]
-                self.assertIn("ci_image_release.py --check-request", early[-2]["run"])
-                self.assertIn("ci_publication.py prepare", early[-1]["run"])
-            self.assertTrue(all(s.get("with", {}).get("persist-credentials") == "false"
-                                for j in workflow["jobs"].values() for s in j["steps"]
-                                if s.get("uses", "").startswith("actions/checkout@")))
+                if filename == "push-k8s-launch-kit.yml":
+                    self.assertEqual(publish["if"], "${{ false }}")
+                    self.assertEqual(len(early), 2)
+                else:
+                    self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["publish_image"]["default"],
+                                     "false")
+                    for condition in ("success()", "github.event_name == 'push'",
+                                      "github.event_name == 'workflow_dispatch'", "inputs.publish_image",
+                                      "github.repository == 'heatmiser/ee-builds'",
+                                      "github.ref == 'refs/heads/main'",
+                                      *(f"matrix.image == '{image}'" for image in images)):
+                        self.assertIn(condition, publish["if"])
+                    self.assertIn("ci_image_release.py", publish["run"])
+                    self.assertEqual(job["environment"], "deploy")
+                    self.assertIn("ci_image_release.py --check-request", early[-2]["run"])
+                    self.assertIn("ci_publication.py prepare", early[-1]["run"])
+                for image in images:
+                    self.assertIn(f"--select-project {image}", early[-1]["run"])
+                self.assertTrue(all(s.get("with", {}).get("persist-credentials") == "false"
+                                    for j in workflow["jobs"].values() for s in j["steps"]
+                                    if s.get("uses", "").startswith("actions/checkout@")))
 
     def test_triggers_cover_inputs_without_selecting_ee_directories(self):
         import fnmatch
-        for filename, event in (("pr-image-build.yml", "pull_request"), ("push-image-build.yml", "push")):
+        workflow = yaml.load((ROOT / ".github/workflows/pr-image-build.yml").read_text(), Loader=yaml.BaseLoader)
+        pr_paths = workflow["on"]["pull_request"]["paths"]
+        for image in CI.IMAGES:
+            self.assertIn(image + "/**", pr_paths)
+        for filename, images in self.PUSH_WORKFLOWS.items():
             workflow = yaml.load((ROOT / ".github/workflows" / filename).read_text(), Loader=yaml.BaseLoader)
-            paths = workflow["on"][event]["paths"]
-            for image in CI.IMAGES:
+            paths = workflow["on"]["push"]["paths"]
+            for image in images:
                 self.assertIn(image + "/**", paths)
-            for path in (".github/scripts/ci_image_release.py", "tests/test_ci_image_release.py",
-                         ".github/scripts/ci_registry_canary.py", "tests/test_ci_publication.py"):
+            self.assertIn(".github/workflows/" + filename, paths)
+            self.assertIn(".github/workflows/pr-image-build.yml", paths)
+            for path in (".github/scripts/ci_publication.py", "tests/test_ci_publication.py"):
                 self.assertIn(path, paths)
+            for image in CI.IMAGES:
+                if image not in images:
+                    self.assertNotIn(image + "/**", paths)
             for path in ("dcm-base-ee/Containerfile", "dcm-base-ee/requirements.txt",
                          "ocp-satellite-ee-4.22/README.md"):
                 self.assertFalse(any(fnmatch.fnmatchcase(path, pattern) for pattern in paths))
 
     def test_production_concurrency_serializes_only_the_selected_image(self):
-        workflow = yaml.load((ROOT / ".github/workflows/push-image-build.yml").read_text(), Loader=yaml.BaseLoader)
-        self.assertNotIn("concurrency", workflow)
-        job = workflow["jobs"]["build-image"]
-        self.assertEqual(job["concurrency"], {"group": "plain-image-production-${{ matrix.image }}",
-                                              "cancel-in-progress": "false"})
-        self.assertEqual(job["strategy"]["fail-fast"], "false")
-        self.assertEqual(job["needs"], "prepare-matrix")
+        for filename in self.PUSH_WORKFLOWS:
+            with self.subTest(workflow=filename):
+                workflow = yaml.load((ROOT / ".github/workflows" / filename).read_text(), Loader=yaml.BaseLoader)
+                self.assertNotIn("concurrency", workflow)
+                job = workflow["jobs"]["build-image"]
+                self.assertEqual(job["concurrency"], {"group": "plain-image-production-${{ matrix.image }}",
+                                                      "cancel-in-progress": "false"})
+                self.assertEqual(job["strategy"]["fail-fast"], "false")
+                self.assertEqual(job["needs"], "prepare-matrix")
 
     def test_canary_is_manual_codex_only_with_separate_write_job(self):
         workflow = yaml.load((ROOT / ".github/workflows/pr-image-build.yml").read_text(), Loader=yaml.BaseLoader)

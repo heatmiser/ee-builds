@@ -37,13 +37,16 @@ nested scripts, templates and other copied inputs. Changes to a plain image's
 `.github/ee-projects.json`; adding a cataloged EE also requires updating the EE
 workflow path lists, enforced by the routing tests.
 
-Shared plain-image build/inspection changes select all five consumers. Shared EE
-tooling changes run offline regression tests; hosted EE readiness remains a
-separate, explicitly selected qualification step. The current Base-to-OpenShift
-chain and ordinary EE publishers remain held. `dcm-ocp-ee-*` definitions use the
-dedicated OpenShift workflows and their configured release selection.
+Shared plain-image build/inspection changes trigger every per-image workflow for
+regression coverage. Shared EE tooling changes run offline regression tests; hosted
+EE readiness remains a separate, explicitly selected qualification step. The current
+Base-to-OpenShift chain and ordinary EE publishers remain held. `dcm-ocp-ee-*`
+definitions use the dedicated OpenShift workflows and their configured release
+selection.
 
 Matrix jobs use `fail-fast: false`. Production jobs serialize per image or EE,
-without canceling a running build/publication. Antigravity automatically publishes
-after a qualifying main push; see its [release contract](antigravity-ai-helpers/README.md#cicd).
-The other ordinary plain-image publishers remain held.
+without canceling a running build/publication. Each plain image owns a dedicated
+push workflow: the four `*-ai-helpers` images publish to Quay after a qualifying
+main push (see the [antigravity release contract](antigravity-ai-helpers/README.md#cicd));
+`k8s-launch-kit` builds and qualifies with its publisher held, as do all ordinary
+EE publishers.
