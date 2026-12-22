@@ -274,7 +274,11 @@ sys.exit(11 if os.environ['TEST_OUTCOME'] == 'tag' else 0)
 
 class WorkflowPublicationTests(unittest.TestCase):
     def test_l8k_upload_paths_and_retention_are_explicit(self):
-        for name, days in (('pr-image-build.yml', '7'), ('push-image-build.yml', '30')):
+        workflows = (('pr-image-build.yml', '7'),
+                     *((name, '30') for name in ('push-antigravity.yml', 'push-codex-ai-helpers.yml',
+                                                 'push-gemini-ai-helpers.yml', 'push-opencode-ai-helpers.yml',
+                                                 'push-k8s-launch-kit.yml')))
+        for name, days in workflows:
             with self.subTest(workflow=name):
                 text = (ROOT.parent / '.github/workflows' / name).read_text()
                 commands = re.search(r'      - name: Upload build artifact\n(.*?)(?=\n      - name:)',

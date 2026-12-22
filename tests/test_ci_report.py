@@ -298,7 +298,12 @@ process.stdout.write(JSON.stringify(posted));
     def test_new_sources_and_image_workflows_trigger_offline_validation(self):
         paths = self.workflow('test-ocp-ee.yml')['on']['pull_request']['paths']
         for name in ('.github/scripts/ci_report.py', 'tests/test_ci_report.py',
-                     '.github/workflows/pr-image-build.yml', '.github/workflows/push-image-build.yml'):
+                     '.github/workflows/pr-image-build.yml',
+                     '.github/workflows/push-antigravity.yml',
+                     '.github/workflows/push-codex-ai-helpers.yml',
+                     '.github/workflows/push-gemini-ai-helpers.yml',
+                     '.github/workflows/push-opencode-ai-helpers.yml',
+                     '.github/workflows/push-k8s-launch-kit.yml'):
             self.assertIn(name, paths)
 
 

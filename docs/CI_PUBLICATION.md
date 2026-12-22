@@ -133,7 +133,11 @@ repository secrets and the job's ephemeral GitHub token.
 | `pr-ocp-ee-build.yml` | Matching same-repository PR; independent published-base qualification | `test` | Held |
 | `build-versioned-ocp-ee.yml` | Manual exact-release selection | `deploy` | Held |
 | `pr-image-build.yml` | Matching same-repository PR or manual plain-image selection | `test` | Held |
-| `push-image-build.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Held |
+| `push-antigravity.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Publishes the antigravity pair |
+| `push-codex-ai-helpers.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Publishes codex |
+| `push-gemini-ai-helpers.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Publishes gemini |
+| `push-opencode-ai-helpers.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Publishes opencode |
+| `push-k8s-launch-kit.yml` | Matching main-branch push or manual dispatch from main | `deploy` | Held |
 
 A topic-branch push with an open PR can trigger PR workflows on synchronization.
 Review their execution scope before pushing; draft status does not suppress the
